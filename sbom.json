@@ -23,7 +23,7 @@
       "bom-ref": "rattle-stack-crypto-sha256",
       "name": "rattle-stack-crypto-sha256",
       "version": "commit 1a4ce60ad2e0259ff7cadb00b306e56b8c7382b6",
-      "description": "Copied with its proofs into sha256/, changed as README.md says",
+      "description": "Copied with its proofs into sha256/, changed as SOURCES.md says",
       "licenses": [
         {
           "license": {
@@ -43,7 +43,7 @@
       "bom-ref": "rattle-stack-crypto-hmac",
       "name": "rattle-stack-crypto-hmac",
       "version": "commit 1a4ce60ad2e0259ff7cadb00b306e56b8c7382b6",
-      "description": "Copied with its proofs into hmac/, changed as README.md says",
+      "description": "Copied with its proofs into hmac/, changed as SOURCES.md says",
       "licenses": [
         {
           "license": {

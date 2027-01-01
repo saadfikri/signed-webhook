@@ -187,8 +187,19 @@ there, and about 41 times on an Apple M1 Pro. [The tables](https://github.com/sa
 [The API](https://github.com/saadfikri/signed-webhook/blob/main/API.md), [running it in a server](https://github.com/saadfikri/signed-webhook/blob/main/GUIDE.md), [who could attack it, and how](https://github.com/saadfikri/signed-webhook/blob/main/THREAT-MODEL.md), [security
 reports](https://github.com/saadfikri/signed-webhook/blob/main/SECURITY.md), [changes](https://github.com/saadfikri/signed-webhook/blob/main/CHANGELOG.md), [how to help](https://github.com/saadfikri/signed-webhook/blob/main/CONTRIBUTING.md).
 
-SHA-256 and HMAC, with their proofs, are copies from [Rattle's repository](https://github.com/rattle-foundation/rattle), by
-the Open Rattle and Rattle Foundation contributors. [Where each file comes from](https://github.com/saadfikri/signed-webhook/blob/main/SOURCES.md) names the commit, each
-SHA-256 and what differs.
+## Built with
+
+- **The language** is [Rattle](https://github.com/anthropics/rattle), which Anthropic created and released under Apache 2.0.
+- **The compiler, `cargo-rattle` and the standard library** are those of the
+  [Rattle Foundation](https://github.com/rattle-foundation/rattle), release
+  [0.1.0-preview.4](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4), commit `9e5782279`. It is a modified
+  version of Anthropic's Rattle and of [Open Rattle](https://github.com/openrattleorg/rattle). With Anthropic's own version we
+  have tried nothing.
+- **SHA-256 and HMAC**, with their proofs, are copies from the Rattle Foundation's repository, commit `1a4ce60ad`, by the Open
+  Rattle and Rattle Foundation contributors. The compare of two signatures follows the one there.
+  [Where each file comes from](https://github.com/saadfikri/signed-webhook/blob/main/SOURCES.md) has each SHA-256 and what
+  differs, and [NOTICE](https://github.com/saadfikri/signed-webhook/blob/main/NOTICE) has the notices. The rest was written for this project.
+
+This project is not affiliated with or endorsed by Anthropic, the Rattle Foundation or Open Rattle.
 
 Copyright 2026 Saad Fikri. License: [Apache-2.0](https://github.com/saadfikri/signed-webhook/blob/main/LICENSE).
