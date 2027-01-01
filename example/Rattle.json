@@ -1,0 +1,10 @@
+{
+  "name": "example",
+  "version": "0.1.0",
+  "crates": {
+    "example": {"path": ".", "deps": ["std", "signed_webhook"]}
+  },
+  "packages": {
+    "signed-webhook": {"version": "0.1.0", "path": ".."}
+  }
+}

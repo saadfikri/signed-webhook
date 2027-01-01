@@ -1,0 +1,13 @@
+-- Small facts about the texts of specs/.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lists ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌≤◌
+from Rattle.signed_webhook.specs use value
+from std.List use List, [], ◌∷◌
+
+-- More digits never make the number smaller.
+pub value-grows : (text : List ℕ) (before : ℕ) → before ≤ value text before
+value-grows [] before = omega
+value-grows (x ∷ xs) before = omega (value-grows xs (before * 10 + (x - 48)))

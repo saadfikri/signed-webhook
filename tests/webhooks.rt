@@ -1,0 +1,422 @@
+//! The published examples, and what a hostile or a broken sender can write.
+
+use signed_webhook::{Event, Key, Reason, Setting, Verifier};
+use signed_webhook_hmac::hmac_sha256;
+
+const SVIX: &[u8] = b"whsec_plJ3nmyCDGBKInavdOK15jsl";
+const BODY: &[u8] = b"{\"event_type\":\"ping\",\"data\":{\"success\":true}}";
+const ID: &str = "msg_loFOjxBNrRLzqYUf";
+const SENT: u64 = 1731705121;
+const SIGNATURE: &str = "v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0=";
+
+fn headers(id: &str, stamp: &str, list: &str) -> Vec<(String, String)> {
+    vec![
+        ("webhook-id".to_string(), id.to_string()),
+        ("webhook-timestamp".to_string(), stamp.to_string()),
+        ("webhook-signature".to_string(), list.to_string()),
+    ]
+}
+
+fn secret(text: &[u8]) -> Key {
+    match Key::from_secret(text) {
+        Some(k) => k,
+        None => panic!("the secret is good"),
+    }
+}
+
+fn verifier(keys: Vec<Key>) -> Verifier {
+    match Verifier::new(keys, 300, 1048576) {
+        Ok(v) => v,
+        Err(_) => panic!("the settings are good"),
+    }
+}
+
+fn raw(bytes: Vec<u8>) -> Key {
+    match Key::from_bytes(bytes) {
+        Some(k) => k,
+        None => panic!("the key has a good size"),
+    }
+}
+
+/// The bytes that SVIX writes, by hand.
+fn svix() -> Vec<u8> {
+    vec![
+        166, 82, 119, 158, 108, 130, 12, 96, 74, 34, 118, 175, 116, 226, 181, 230, 59, 37,
+    ]
+}
+
+/// What the answer is, as a word.
+fn word(answer: Result<Event, Reason>) -> &'static str {
+    match answer {
+        Ok(_) => "accepted",
+        Err(Reason::MissingHeader) => "missing",
+        Err(Reason::RepeatedHeader) => "repeated",
+        Err(Reason::BadId) => "id",
+        Err(Reason::BadTime) => "time",
+        Err(Reason::TooOld) => "old",
+        Err(Reason::TooNew) => "new",
+        Err(Reason::TooLarge) => "large",
+        Err(Reason::BadSignature) => "signature",
+    }
+}
+
+/// The answer for one change of the example of Svix.
+fn with(id: &str, stamp: &str, list: &str, body: &[u8], now: u64) -> &'static str {
+    word(verifier(vec![secret(SVIX)]).verify(&headers(id, stamp, list), body, now))
+}
+
+/// The list for what this key signs, also for what `Key::sign` refuses: written here a second time.
+fn signed(k: &[u8], id: &str, stamp: &str, body: &[u8]) -> String {
+    let mut text = Vec::new();
+    for part in [id.as_bytes(), b".", stamp.as_bytes(), b".", body] {
+        text.extend_from_slice(part);
+    }
+    let tag = hmac_sha256(k, &text);
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut list = String::from("v1,");
+    // 43 groups of six bits, the last one with two bits that are 0.
+    for i in 0..43usize {
+        let mut six = 0usize;
+        for bit in i * 6..i * 6 + 6 {
+            let on = bit < 256 && tag[bit / 8] >> (7 - bit % 8) & 1 == 1;
+            six = six * 2 + on as usize;
+        }
+        list.push(letters[six] as char);
+    }
+    list.push('=');
+    list
+}
+
+/// From Svix's page "Verifying Webhooks Manually".
+#[test]
+fn example_of_svix() {
+    let v = verifier(vec![secret(SVIX)]);
+    match v.verify(&headers(ID, "1731705121", SIGNATURE), BODY, SENT) {
+        Ok(event) => {
+            assert!(event.id() == ID.as_bytes());
+            assert_eq!(event.sent(), SENT);
+            assert!(event.body() == BODY);
+        }
+        Err(_) => panic!("the example is genuine"),
+    }
+}
+
+/// From the tests of the library of Standard Webhooks for Rust.
+#[test]
+fn example_of_standard_webhooks() {
+    let v = verifier(vec![secret(b"whsec_C2FVsBQIhrscChlQIMV+b5sSYspob7oD")]);
+    let h = headers("msg_27UH4WbU6Z5A5EzD8u03UvzRbpk", "1649367553", "v1,tZ1I4/hDygAJgO5TYxiSd6Sd0kDW6hPenDe+bTa3Kkw=");
+    let body = b"{\"email\":\"test@example.com\",\"username\":\"test_user\"}";
+    assert_eq!(word(v.verify(&h, body, 1649367553)), "accepted");
+}
+
+#[test]
+fn window() {
+    for (now, answer) in [
+        (SENT, "accepted"), (SENT + 299, "accepted"), (SENT + 300, "accepted"), (SENT + 301, "old"),
+        (SENT - 299, "accepted"), (SENT - 300, "accepted"), (SENT - 301, "new"), (0, "new"), (u64::MAX, "old"),
+    ] {
+        assert_eq!(with(ID, "1731705121", SIGNATURE, BODY, now), answer);
+    }
+}
+
+/// The clock, the tolerance and the time at their ends.
+#[test]
+fn extreme_times() {
+    let k = svix();
+    for (tolerance, stamp, now, answer) in [
+        (0u64, "0", 0u64, "accepted"), (0, "0", 1, "old"), (0, "1", 0, "new"),
+        (3600, "0", 3600, "accepted"), (3600, "0", 3601, "old"), (3600, "0", u64::MAX, "old"),
+        (3600, "999999999999", 999999999999, "accepted"), (3600, "999999999999", u64::MAX, "old"),
+        (3600, "1000000000000", 1000000000000, "time"), (3600, "18446744073709551615", u64::MAX, "time"),
+        (3600, "18446744073709551616", 0, "time"), (3600, "99999999999999999999", 0, "time"),
+        (3600, "00000000000000000007", 7, "accepted"), (3600, "000000000000000000007", 7, "time"),
+    ] {
+        let v = match Verifier::new(vec![secret(SVIX)], tolerance, 100) {
+            Ok(v) => v,
+            Err(_) => panic!("the settings are good"),
+        };
+        assert_eq!(word(v.verify(&headers("a", stamp, &signed(&k, "a", stamp, b"x")), b"x", now)), answer);
+    }
+}
+
+/// One byte of the body, of the identifier or of the signature is another.
+#[test]
+fn one_byte() {
+    for i in 0..BODY.len() {
+        let mut body = BODY.to_vec();
+        body[i] ^= 1;
+        assert_eq!(with(ID, "1731705121", SIGNATURE, &body, SENT), "signature");
+    }
+    for i in 0..SIGNATURE.len() {
+        let mut list = SIGNATURE.as_bytes().to_vec();
+        list[i] = if list[i] == b'A' { b'B' } else { b'A' };
+        match String::from_utf8(list) {
+            Ok(list) => assert_eq!(with(ID, "1731705121", &list, BODY, SENT), "signature"),
+            Err(_) => panic!("it is ASCII"),
+        }
+    }
+    assert_eq!(with("msg_loFOjxBNrRLzqYUg", "1731705121", SIGNATURE, BODY, SENT), "signature");
+    assert_eq!(with(ID, "1731705122", SIGNATURE, BODY, SENT), "signature");
+    assert_eq!(with(ID, "1731705121", SIGNATURE, b"{\"event_type\": \"ping\",\"data\":{\"success\":true}}", SENT), "signature");
+}
+
+#[test]
+fn bodies() {
+    let k = svix();
+    let v = verifier(vec![secret(SVIX)]);
+    for body in [vec![], vec![0u8, 255, 128, 10, 13], vec![7u8; 1048576]] {
+        assert_eq!(word(v.verify(&headers("a", "5", &signed(&k, "a", "5", &body)), &body, 5)), "accepted");
+    }
+    let body = vec![7u8; 1048577];
+    assert_eq!(word(v.verify(&headers("a", "5", &signed(&k, "a", "5", &body)), &body, 5)), "large");
+}
+
+/// The place of the good signature in the list, and the spaces around it.
+#[test]
+fn lists() {
+    let other = "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    for list in [
+        format!("{} {} {}", SIGNATURE, other, other), format!("{} {} {}", other, SIGNATURE, other),
+        format!("{} {} {}", other, other, SIGNATURE), format!("  {}", SIGNATURE), format!("{}  ", SIGNATURE),
+        format!("v1a,abc v2a,xyz nonsense {}", SIGNATURE),
+    ] {
+        assert_eq!(with(ID, "1731705121", &list, BODY, SENT), "accepted");
+    }
+    let good = &SIGNATURE[3..];
+    for list in [
+        format!(""), format!(" "), format!("v1,"), format!("{}", good), format!("v1{}", good), format!("V1,{}", good),
+        format!("v1a,{}", good), format!("v2a,{}", good), format!("v10,{}", good), format!("v1 ,{}", good),
+        format!("v1,{},{}", good, SIGNATURE), format!("{}\t{}", SIGNATURE, SIGNATURE), format!("{},", SIGNATURE),
+        format!("v1,{}=", good), format!("{}", &SIGNATURE[..46]), format!("{}", &SIGNATURE[..45]), format!("{}", other),
+        // The last letter holds two bits that are not used: `1` writes them as another base64 text of the same bytes.
+        format!("v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD1="),
+        format!("v1,rAvfW3dJ_X_qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0="),
+    ] {
+        assert_eq!(with(ID, "1731705121", &list, BODY, SENT), "signature");
+    }
+    let mut long = String::from(SIGNATURE);
+    while long.len() < 4096 {
+        long.push(' ');
+    }
+    assert_eq!(with(ID, "1731705121", &long, BODY, SENT), "accepted");
+    long.push(' ');
+    assert_eq!(with(ID, "1731705121", &long, BODY, SENT), "large");
+}
+
+#[test]
+fn times_that_are_no_numbers() {
+    let k = svix();
+    let v = verifier(vec![secret(SVIX)]);
+    for stamp in ["", " ", "+5", "-5", "5.0", " 5", "5 ", "5_0", "0x5", "5e0", "nan", "\u{665}", "/", ":"] {
+        assert_eq!(word(v.verify(&headers("a", stamp, &signed(&k, "a", stamp, b"x")), b"x", 5)), "time");
+    }
+}
+
+#[test]
+fn identifiers() {
+    let k = svix();
+    let v = verifier(vec![secret(SVIX)]);
+    let most = "i".repeat(256);
+    let more = "i".repeat(257);
+    for (id, answer) in [
+        ("i", "accepted"), (most.as_str(), "accepted"), ("caf\u{e9}", "accepted"), ("", "id"), (more.as_str(), "id"),
+        (".", "id"), ("a.1", "id"), ("a.", "id"),
+    ] {
+        assert_eq!(word(v.verify(&headers(id, "5", &signed(&k, id, "5", b"x")), b"x", 5)), answer);
+    }
+}
+
+/// Each character of ASCII but the full stop, and an identifier as many services write it.
+#[test]
+fn each_character() {
+    let k = svix();
+    let v = verifier(vec![secret(SVIX)]);
+    let most: String = (0u8..128).filter(|&b| b != 46).map(|b| b as char).collect();
+    for id in ["evt-123", "550e8400-e29b-41d4-a716-446655440000", "msg_1", most.as_str()] {
+        match v.verify(&headers(id, "5", &signed(&k, id, "5", b"x")), b"x", 5) {
+            Ok(event) => assert!(event.id() == id.as_bytes()),
+            Err(_) => panic!("the message is genuine"),
+        }
+    }
+}
+
+/// Which reason comes when several things are wrong: size, identifier, time, window, signature.
+#[test]
+fn order_of_reasons() {
+    let v = match Verifier::new(vec![secret(SVIX)], 300, 1) {
+        Ok(v) => v,
+        Err(_) => panic!("the settings are good"),
+    };
+    let wrong = "v1,AAAA";
+    for (id, stamp, body, answer) in [
+        ("a.b", "x", &b"xx"[..], "large"), ("a.b", "x", b"x", "id"), ("a.b", "5", b"x", "id"), ("a", "x", b"x", "time"),
+        ("a", "5", b"x", "old"), ("a", "9000", b"x", "new"), ("a", "1000", b"x", "signature"),
+    ] {
+        assert_eq!(word(v.verify(&headers(id, stamp, wrong), body, 1000)), answer);
+    }
+}
+
+/// An old message whose body starts with a time and a full stop, cut in another place.
+#[test]
+fn cut_in_another_place() {
+    let k = svix();
+    let v = verifier(vec![secret(SVIX)]);
+    let list = signed(&k, "m", "1000", b"5000.x");
+    assert_eq!(word(v.verify(&headers("m", "1000", &list), b"5000.x", 1000)), "accepted");
+    assert_eq!(word(v.verify(&headers("m", "1000", &list), b"5000.x", 5000)), "old");
+    assert_eq!(word(v.verify(&headers("m.1000", "5000", &list), b"x", 5000)), "id");
+}
+
+#[test]
+fn names_of_headers() {
+    let v = verifier(vec![secret(SVIX)]);
+    let good = headers(ID, "1731705121", SIGNATURE);
+    for i in 0..3 {
+        let mut h = good.clone();
+        h.remove(i);
+        assert_eq!(word(v.verify(&h, BODY, SENT)), "missing");
+        let mut h = good.clone();
+        h.push(good[i].clone());
+        assert_eq!(word(v.verify(&h, BODY, SENT)), "repeated");
+        let mut h = good.clone();
+        h[i].0 = h[i].0.to_uppercase();
+        h.insert(0, ("content-type".to_string(), "application/json".to_string()));
+        assert_eq!(word(v.verify(&h, BODY, SENT)), "accepted");
+        h.push((format!("{} ", good[i].0), "x".to_string()));
+        for cut in 0..good[i].0.len() {
+            h.push((good[i].0[..cut].to_string(), "x".to_string()));
+        }
+        assert_eq!(word(v.verify(&h, BODY, SENT)), "accepted");
+    }
+    assert_eq!(word(v.verify(&[], BODY, SENT)), "missing");
+    assert_eq!(word(v.verify_svix(&good, BODY, SENT)), "missing");
+    let svix: Vec<(String, String)> = good.iter().map(|h| (h.0.replace("webhook", "Svix"), h.1.clone())).collect();
+    assert_eq!(word(v.verify_svix(&svix, BODY, SENT)), "accepted");
+    assert_eq!(word(v.verify(&svix, BODY, SENT)), "missing");
+}
+
+/// The old and the new key, each at each place, and one that was taken out.
+#[test]
+fn several_keys() {
+    let keys: Vec<Vec<u8>> = (1u8..6).map(|n| vec![n; 32]).collect();
+    for count in 1..5usize {
+        let v = verifier(keys[..count].iter().map(|k| raw(k.clone())).collect());
+        for i in 0..5usize {
+            let h = headers("a", "5", &signed(&keys[i], "a", "5", b"x"));
+            assert_eq!(word(v.verify(&h, b"x", 5)), if i < count { "accepted" } else { "signature" });
+        }
+    }
+}
+
+fn setting(count: usize, tolerance: u64) -> &'static str {
+    match Verifier::new((0..count).map(|_| raw(vec![1; 32])).collect(), tolerance, 0) {
+        Ok(_) => "good",
+        Err(Setting::Keys) => "keys",
+        Err(Setting::Tolerance) => "tolerance",
+    }
+}
+
+#[test]
+fn settings() {
+    for (count, tolerance, answer) in [
+        (0usize, 300u64, "keys"), (1, 0, "good"), (4, 300, "good"), (5, 300, "keys"), (1, 3600, "good"), (1, 3601, "tolerance"),
+        (1, u64::MAX, "tolerance"),
+    ] {
+        assert_eq!(setting(count, tolerance), answer);
+    }
+    for (size, good) in [(0usize, false), (15, false), (16, true), (64, true), (65, false)] {
+        assert_eq!(Key::from_bytes(vec![1; size]).is_some(), good);
+    }
+}
+
+/// Whether the secret gives a key that signs as these bytes do.
+fn reads(text: &[u8], bytes: &[u8]) -> bool {
+    match Key::from_secret(text) {
+        Some(k) => k.sign(b"a", b"5", b"x") == Some(signed(bytes, "a", "5", b"x").into_bytes()),
+        None => false,
+    }
+}
+
+#[test]
+fn secrets() {
+    assert!(reads(b"whsec_MDEyMzQ1Njc4OWFiY2RlZg==", b"0123456789abcdef"));
+    assert!(reads(b"whsec_MDEyMzQ1Njc4OWFiY2RlZmc=", b"0123456789abcdefg"));
+    assert!(reads(b"whsec_MDEyMzQ1Njc4OWFiY2RlZmdo", b"0123456789abcdefgh"));
+    for bad in [
+        &b""[..], b"whsec_", b"whsec_====", b"MDEyMzQ1Njc4OWFiY2RlZg==", b"WHSEC_MDEyMzQ1Njc4OWFiY2RlZg==",
+        b"whsec_MDEyMzQ1Njc4OWFiY2RlZg=", b"whsec_MDEyMzQ1Njc4OWFiY2RlZg", b"whsec_MDEyMzQ1Njc4OWFiY2RlZh==",
+        b"whsec_MDEyMzQ1Njc4OWFiY2RlZg== ", b"whsec_MDEyMzQ1Njc4OWFiY2RlZg===", b"whsec_MDEyMzQ1Njc4OWFiY2Rl",
+        b"whsec_MDEyMzQ1Njc4OWFiY2Rl____", b"whsec_MDEyMzQ1Njc4OWFi\nY2RlZg==",
+    ] {
+        assert!(Key::from_secret(bad).is_none());
+    }
+}
+
+#[test]
+fn signing() {
+    let k = secret(SVIX);
+    assert!(k.sign(ID.as_bytes(), b"1731705121", BODY) == Some(SIGNATURE.as_bytes().to_vec()));
+    for (id, stamp) in [("a.1", "5"), ("", "5"), ("a", ""), ("a", "+5"), ("a", "1000000000000")] {
+        assert!(k.sign(id.as_bytes(), stamp.as_bytes(), b"x") == None);
+    }
+    for size in 0..200usize {
+        let body = vec![size as u8; size];
+        assert!(k.sign(b"a", b"5", &body) == Some(signed(&svix(), "a", "5", &body).into_bytes()));
+    }
+}
+
+/// A sender that signs an identifier with a full stop, which this package does not: what it signed can be cut in another
+/// place, and then it is another message. README.md says so.
+#[test]
+fn sender_with_a_full_stop() {
+    let k = svix();
+    let v = verifier(vec![secret(SVIX)]);
+    let list = signed(&k, "evt.1731705121", "1731705121", b"{}");
+    assert_eq!(word(v.verify(&headers("evt.1731705121", "1731705121", &list), b"{}", SENT)), "id");
+    assert_eq!(word(v.verify(&headers("evt", "1731705121", &list), b"1731705121.{}", SENT)), "accepted");
+}
+
+/// Keys of each size, written as a secret and read again.
+#[test]
+fn each_size_of_key() {
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut x = 88172645463325252u64;
+    for size in 15..66usize {
+        for _ in 0..20 {
+            let mut k = Vec::new();
+            for _ in 0..size {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                k.push((x >> 30) as u8);
+            }
+            let mut text = b"whsec_".to_vec();
+            for i in 0..(size * 8 + 5) / 6 {
+                let mut six = 0usize;
+                for bit in i * 6..i * 6 + 6 {
+                    let on = bit < size * 8 && k[bit / 8] >> (7 - bit % 8) & 1 == 1;
+                    six = six * 2 + on as usize;
+                }
+                text.push(letters[six]);
+            }
+            while (text.len() - 6) % 4 != 0 {
+                text.push(b'=');
+            }
+            assert_eq!(reads(&text, &k), size >= 16 && size <= 64);
+        }
+    }
+}
+
+/// From the tests of the library of Standard Webhooks for Python: a body with each of the 256 bytes.
+#[test]
+fn each_byte() {
+    let body: Vec<u8> = (0u8..=255).collect();
+    let v = verifier(vec![secret(SVIX)]);
+    let list = match secret(SVIX).sign(b"m", b"5", &body) {
+        Some(l) => l,
+        None => panic!("the identifier and the time are good"),
+    };
+    assert!(list == signed(&svix(), "m", "5", &body).into_bytes());
+    assert_eq!(word(v.verify(&headers("m", "5", &signed(&svix(), "m", "5", &body)), &body, 5)), "accepted");
+}

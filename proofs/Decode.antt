@@ -1,0 +1,168 @@
+-- Reading base64 gives back what was written.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Decode {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+use Rattle.signed_webhook.crate.needs {𝓁} as needs
+from Rattle.signed_webhook.specs use Octets, base64, letter, whsec
+from RattleGenerated.Prelude use Some
+from native.List use drop, get_elem?, length
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- r is the six bits of the letter c, if c is one.
+abbrev Back : (c r : ℕ) → Type 0
+Back c r = (n : ℕ) → n < 64 → c ≡ letter n → r ≡ n
+
+-- `=` is no letter.
+pub no-pad : (n : ℕ) → letter n ≡ 61 → ⊥
+no-pad n same = grind only (same)
+
+pub size : (k : List ℕ) → 3 * length (base64 k) ≤ 4 * (length k + 2)
+size [] = omega
+size (x ∷ []) = omega
+size (x ∷ y ∷ []) = omega
+size (x ∷ y ∷ z ∷ rest) = omega (size rest)
+
+pub more : (t l : List ℕ) (c0 c1 c2 c3 a b c d : ℕ) → Octets t → l ≡ base64 t → 4 < length l
+    → get_elem? l 0 ≡ Some c0 → get_elem? l 1 ≡ Some c1 → get_elem? l 2 ≡ Some c2 → get_elem? l 3 ≡ Some c3
+    → Back c0 a → Back c1 b → Back c2 c → Back c3 d
+    → (u : List ℕ) × Octets u × (t ≡ (a * 4 + b / 16) ∷ (b % 16 * 16 + c / 4) ∷ (c % 4 * 64 + d) ∷ u) × (drop 4 l ≡ base64 u)
+more [] l c0 c1 c2 c3 a b c d _ is long _ _ _ _ _ _ _ _ = absurd (grind only (is, long))
+more (x ∷ []) l c0 c1 c2 c3 a b c d _ is long _ _ _ _ _ _ _ _ = absurd (grind only (is, long))
+more (x ∷ y ∷ []) l c0 c1 c2 c3 a b c d _ is long _ _ _ _ _ _ _ _ = absurd (grind only (is, long))
+more (x ∷ y ∷ z ∷ u) l c0 c1 c2 c3 a b c d small is long g0 g1 g2 g3 back-a back-b back-c back-d =
+    let x-small : x ≤ 255 = small.0 in
+    let y-small : y ≤ 255 = small.1.0 in
+    let z-small : z ≤ 255 = small.1.1.0 in
+    let is-a : a ≡ x / 4 = back-a (x / 4) (omega only x-small) (grind only (is, g0)) in
+    let is-b : b ≡ x % 4 * 16 + y / 16 = back-b (x % 4 * 16 + y / 16) (omega only y-small) (grind only (is, g1)) in
+    let is-c : c ≡ y % 16 * 4 + z / 64 = back-c (y % 16 * 4 + z / 64) (omega only z-small) (grind only (is, g2)) in
+    let is-d : d ≡ z % 64 = back-d (z % 64) omega (grind only (is, g3)) in
+    let p : x ≡ a * 4 + b / 16 = omega only (is-a, is-b, y-small) in
+    let q : y ≡ b % 16 * 16 + c / 4 = omega only (is-b, is-c, y-small, z-small) in
+    let r : z ≡ c % 4 * 64 + d = omega only (is-c, is-d, z-small) in
+    (u, small.1.1.1, grind only (p, q, r), grind only (is))
+
+pub none : (t l : List ℕ) → l ≡ base64 t → length l < 4 → t ≡ []
+none [] l _ _ = refl
+none (x ∷ []) l is short = absurd (grind only (is, short))
+none (x ∷ y ∷ []) l is short = absurd (grind only (is, short))
+none (x ∷ y ∷ z ∷ u) l is short = absurd (grind only (is, short))
+
+nothing : (u : List ℕ) → length (base64 u) ≡ 0 → u ≡ []
+nothing [] _ = refl
+nothing (x ∷ []) long = absurd (grind only (long))
+nothing (x ∷ y ∷ []) long = absurd (grind only (long))
+nothing (x ∷ y ∷ z ∷ u) long = absurd (grind only (long))
+
+pub one : (t l : List ℕ) (c0 c1 c2 a b : ℕ) → Octets t → l ≡ base64 t → length l ≡ 4
+    → get_elem? l 0 ≡ Some c0 → get_elem? l 1 ≡ Some c1 → get_elem? l 2 ≡ Some c2 → c2 ≡ 61 → Back c0 a → Back c1 b
+    → t ≡ (a * 4 + b / 16) ∷ []
+one [] l c0 c1 c2 a b _ is long _ _ _ _ _ _ = absurd (grind only (is, long))
+one (x ∷ []) l c0 c1 c2 a b small is long g0 g1 g2 pad back-a back-b =
+    let x-small : x ≤ 255 = small.0 in
+    let is-a : a ≡ x / 4 = back-a (x / 4) (omega only x-small) (grind only (is, g0)) in
+    let is-b : b ≡ x % 4 * 16 = back-b (x % 4 * 16) omega (grind only (is, g1)) in
+    let p : x ≡ a * 4 + b / 16 = omega only (is-a, is-b) in
+    grind only (p)
+one (x ∷ y ∷ []) l c0 c1 c2 a b _ is long g0 g1 g2 pad _ _ = absurd (no-pad (y % 16 * 4) (grind only (is, g2, pad)))
+one (x ∷ y ∷ z ∷ u) l c0 c1 c2 a b _ is long g0 g1 g2 pad _ _ =
+    absurd (no-pad (y % 16 * 4 + z / 64) (grind only (is, g2, pad)))
+
+pub two : (t l : List ℕ) (c0 c1 c2 c3 a b c : ℕ) → Octets t → l ≡ base64 t → length l ≡ 4
+    → get_elem? l 0 ≡ Some c0 → get_elem? l 1 ≡ Some c1 → get_elem? l 2 ≡ Some c2 → get_elem? l 3 ≡ Some c3
+    → ¬ (c2 ≡ 61) → c3 ≡ 61 → Back c0 a → Back c1 b → Back c2 c
+    → t ≡ (a * 4 + b / 16) ∷ (b % 16 * 16 + c / 4) ∷ []
+two [] l c0 c1 c2 c3 a b c _ is long _ _ _ _ _ _ _ _ _ = absurd (grind only (is, long))
+two (x ∷ []) l c0 c1 c2 c3 a b c _ is long _ _ g2 _ not2 _ _ _ _ = absurd (not2 (grind only (is, g2)))
+two (x ∷ y ∷ []) l c0 c1 c2 c3 a b c small is long g0 g1 g2 g3 _ pad back-a back-b back-c =
+    let x-small : x ≤ 255 = small.0 in
+    let y-small : y ≤ 255 = small.1.0 in
+    let is-a : a ≡ x / 4 = back-a (x / 4) (omega only x-small) (grind only (is, g0)) in
+    let is-b : b ≡ x % 4 * 16 + y / 16 = back-b (x % 4 * 16 + y / 16) (omega only y-small) (grind only (is, g1)) in
+    let is-c : c ≡ y % 16 * 4 = back-c (y % 16 * 4) omega (grind only (is, g2)) in
+    let p : x ≡ a * 4 + b / 16 = omega only (is-a, is-b, y-small) in
+    let q : y ≡ b % 16 * 16 + c / 4 = omega only (is-b, is-c, y-small) in
+    grind only (p, q)
+two (x ∷ y ∷ z ∷ u) l c0 c1 c2 c3 a b c _ is long g0 g1 g2 g3 _ pad _ _ _ =
+    absurd (no-pad (z % 64) (grind only (is, g3, pad)))
+
+pub three : (t l : List ℕ) (c0 c1 c2 c3 a b c d : ℕ) → Octets t → l ≡ base64 t → length l ≡ 4
+    → get_elem? l 0 ≡ Some c0 → get_elem? l 1 ≡ Some c1 → get_elem? l 2 ≡ Some c2 → get_elem? l 3 ≡ Some c3
+    → ¬ (c2 ≡ 61) → ¬ (c3 ≡ 61) → Back c0 a → Back c1 b → Back c2 c → Back c3 d
+    → t ≡ (a * 4 + b / 16) ∷ (b % 16 * 16 + c / 4) ∷ (c % 4 * 64 + d) ∷ []
+three [] l c0 c1 c2 c3 a b c d _ is long _ _ _ _ _ _ _ _ _ _ = absurd (grind only (is, long))
+three (x ∷ []) l c0 c1 c2 c3 a b c d _ is long _ _ g2 _ not2 _ _ _ _ _ = absurd (not2 (grind only (is, g2)))
+three (x ∷ y ∷ []) l c0 c1 c2 c3 a b c d _ is long _ _ _ g3 _ not3 _ _ _ _ = absurd (not3 (grind only (is, g3)))
+three (x ∷ y ∷ z ∷ u) l c0 c1 c2 c3 a b c d small is long g0 g1 g2 g3 _ _ back-a back-b back-c back-d =
+    let x-small : x ≤ 255 = small.0 in
+    let y-small : y ≤ 255 = small.1.0 in
+    let z-small : z ≤ 255 = small.1.1.0 in
+    let is-a : a ≡ x / 4 = back-a (x / 4) (omega only x-small) (grind only (is, g0)) in
+    let is-b : b ≡ x % 4 * 16 + y / 16 = back-b (x % 4 * 16 + y / 16) (omega only y-small) (grind only (is, g1)) in
+    let is-c : c ≡ y % 16 * 4 + z / 64 = back-c (y % 16 * 4 + z / 64) (omega only z-small) (grind only (is, g2)) in
+    let is-d : d ≡ z % 64 = back-d (z % 64) omega (grind only (is, g3)) in
+    let p : x ≡ a * 4 + b / 16 = omega only (is-a, is-b, y-small) in
+    let q : y ≡ b % 16 * 16 + c / 4 = omega only (is-b, is-c, y-small, z-small) in
+    let r : z ≡ c % 4 * 64 + d = omega only (is-c, is-d, z-small) in
+    let end : u ≡ [] = nothing u (grind only (is, long)) in
+    grind only (p, q, r, end)
+
+pub decode-loop-rest-preserved : needs.decode-loop-rest-preserved-goal
+decode-loop-rest-preserved known k small is =
+    let before = known.loop-rest.invariant k small is in
+    let l = known.loop-rest.rest.now in
+    let long : 4 < length l = omega (known.loop-rest-test.is, known.len.ensures.value) in
+    let step = more before.0 l known.element-rest.value known.element-rest-2.value known.element-rest-3.value
+        known.element-rest-4.value known.six-a.result known.six-b.result known.six-c.result known.six-d.result
+        before.1 before.3 long known.element-rest.is known.element-rest-2.is known.element-rest-3.is known.element-rest-4.is
+        known.six-a.ensures.back known.six-b.ensures.back known.six-c.ensures.back known.six-d.ensures.back in
+    let whole : k ≡ known.borrow-push-3.new ++ step.0 =
+      grind only (append_assoc, before.2, step.2, known.push.ensures.value, known.push-2.ensures.value, known.push-3.ensures.value) in
+    (step.0, step.1, whole, grind only (step.3, known.index-rest.ensures.value))
+
+pub decode-returns-then-len-lt4 : needs.decode-returns-then-len-lt4-goal
+decode-returns-then-len-lt4 known k small is =
+    let before = known.loop-rest.invariant k small is in
+    let end = none before.0 known.loop-rest.rest.now before.3 (omega (known.if-len-lt4.is, known.len-2.ensures.value)) in
+    grind only (append-nil, before.2, end)
+
+pub decode-returns-then-rest-eq61 : needs.decode-returns-then-rest-eq61-goal
+decode-returns-then-rest-eq61 known k small is =
+    let before = known.loop-rest.invariant k small is in
+    let long : length known.loop-rest.rest.now ≡ 4 =
+      omega (known.loop-rest-test.is, known.len.ensures.value, known.if-len-lt4.is, known.len-2.ensures.value) in
+    let end = one before.0 known.loop-rest.rest.now known.element-rest.value known.element-rest-2.value known.element-rest-3.value
+        known.six-a-2.result known.six-b-2.result before.1 before.3 long known.element-rest.is known.element-rest-2.is
+        known.element-rest-3.is known.if-rest-eq61.is known.six-a-2.ensures.back known.six-b-2.ensures.back in
+    grind only (before.2, end, known.push-4.ensures.value)
+
+pub decode-returns-then-rest-eq61-2 : needs.decode-returns-then-rest-eq61-2-goal
+decode-returns-then-rest-eq61-2 known k small is =
+    let before = known.loop-rest.invariant k small is in
+    let long : length known.loop-rest.rest.now ≡ 4 =
+      omega (known.loop-rest-test.is, known.len.ensures.value, known.if-len-lt4.is, known.len-2.ensures.value) in
+    let end = two before.0 known.loop-rest.rest.now known.element-rest.value known.element-rest-2.value known.element-rest-3.value
+        known.element-rest-4.value known.six-a-2.result known.six-b-2.result known.six-c-2.result before.1 before.3 long
+        known.element-rest.is known.element-rest-2.is known.element-rest-3.is known.element-rest-4.is known.if-rest-eq61.is
+        known.if-rest-eq61-2.is known.six-a-2.ensures.back known.six-b-2.ensures.back known.six-c-2.ensures.back in
+    grind only (append_assoc, before.2, end, known.push-4.ensures.value, known.push-5.ensures.value)
+
+pub decode-returns : needs.decode-returns-goal
+decode-returns known k small is =
+    let before = known.loop-rest.invariant k small is in
+    let long : length known.loop-rest.rest.now ≡ 4 =
+      omega (known.loop-rest-test.is, known.len.ensures.value, known.if-len-lt4.is, known.len-2.ensures.value) in
+    let end = three before.0 known.loop-rest.rest.now known.element-rest.value known.element-rest-2.value
+        known.element-rest-3.value known.element-rest-4.value known.six-a-2.result known.six-b-2.result known.six-c-2.result
+        known.six-d-2.result before.1 before.3 long known.element-rest.is known.element-rest-2.is known.element-rest-3.is
+        known.element-rest-4.is known.if-rest-eq61.is known.if-rest-eq61-2.is known.six-a-2.ensures.back
+        known.six-b-2.ensures.back known.six-c-2.ensures.back known.six-d-2.ensures.back in
+    grind only (append_assoc, before.2, end, known.push-4.ensures.value, known.push-5.ensures.value, known.push-6.ensures.value)
+
+pub impl-Key-from_secret-returns-then-len-gt94-clause-all : needs.impl-Key-from_secret-returns-then-len-gt94-clause-all-goal
+impl-Key-from_secret-returns-then-len-gt94-clause-all known k small _ most is =
+    let long : length known.args.secret.now ≡ 6 + length (base64 k) = grind only (is) in
+    absurd (omega (known.if-len-gt94.is, known.len-2.ensures.value, long, size k, most))

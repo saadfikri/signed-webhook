@@ -1,0 +1,43 @@
+//! Checks four requests that are written here, and says what each one is.
+
+ghost { from Rattle.signed_webhook.types use Event };
+
+use signed_webhook::{Event, Key, Reason, Verifier};
+
+/// What the server answers. It does not say why a request is refused.
+#[total]
+fn status(answer: &Result<Event, Reason>) -> u16
+    ensures { result ≡ 200 → (e : Event) × (answer.now ≡ Ok e) }
+{
+    match answer {
+        Ok(_) => 200,
+        Err(_) => 401,
+    }
+}
+
+#[unconfined]
+fn main() {
+    let Some(key) = Key::from_secret(b"whsec_plJ3nmyCDGBKInavdOK15jsl") else {
+        println!("the secret is not one");
+        return;
+    };
+    let Ok(hooks) = Verifier::new(vec![key], 300, 1048576) else {
+        println!("the settings are not good");
+        return;
+    };
+    // The example of Svix's page "Verifying Webhooks Manually".
+    let headers = [
+        ("webhook-id".to_string(), "msg_loFOjxBNrRLzqYUf".to_string()),
+        ("webhook-timestamp".to_string(), "1731705121".to_string()),
+        ("webhook-signature".to_string(), "v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0=".to_string()),
+    ];
+    let body = b"{\"event_type\":\"ping\",\"data\":{\"success\":true}}";
+    println!("as it came: {}", status(&hooks.verify(&headers, body, 1731705121)));
+    println!("another body: {}", status(&hooks.verify(&headers, b"{}", 1731705121)));
+    println!("an hour later: {}", status(&hooks.verify(&headers, body, 1731708721)));
+    println!("no signature: {}", status(&hooks.verify(&headers[..2], body, 1731705121)));
+    // The body comes from the event: what was not checked can't be used by mistake.
+    if let Ok(event) = hooks.verify(&headers, body, 1731705121) {
+        println!("to work on: {} bytes, sent at {}", event.body().len(), event.sent());
+    }
+}

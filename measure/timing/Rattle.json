@@ -1,0 +1,10 @@
+{
+  "name": "timing",
+  "version": "0.1.0",
+  "crates": {
+    "timing": {"path": ".", "deps": ["std", "signed_webhook"]}
+  },
+  "packages": {
+    "signed-webhook": {"version": "0.1.0", "path": "../.."}
+  }
+}

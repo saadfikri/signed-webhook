@@ -1,0 +1,143 @@
+//! Coarse measures of time. They see a compare that stops at the first wrong byte, keys or signatures that are not
+//! tried, and work that is done for a message that could be refused at once. They don't show that the time is
+//! constant. A test fails only if the shortest times and the middle ones both say so: one fast turn can mislead the
+//! first, and a long disturbance the second. On a busy machine, `-- --test-threads 1` also keeps the tests from
+//! slowing each other down.
+
+use signed_webhook::{Key, Reason, Verifier};
+use std::time::{Duration, Instant};
+
+fn key(n: u8) -> Key {
+    match Key::from_bytes(vec![n; 32]) {
+        Some(k) => k,
+        None => panic!("the key has a good size"),
+    }
+}
+
+fn verifier(keys: u8, largest: usize) -> Verifier {
+    match Verifier::new((1..keys + 1).map(key).collect(), 300, largest) {
+        Ok(v) => v,
+        Err(_) => panic!("the settings are good"),
+    }
+}
+
+fn headers(id: &str, stamp: &str, list: &str) -> Vec<(String, String)> {
+    vec![
+        ("webhook-id".to_string(), id.to_string()),
+        ("webhook-timestamp".to_string(), stamp.to_string()),
+        ("webhook-signature".to_string(), list.to_string()),
+    ]
+}
+
+fn signed(n: u8, body: &[u8]) -> String {
+    match key(n).sign(b"a", b"1000", body) {
+        Some(s) => match String::from_utf8(s) {
+            Ok(s) => s,
+            Err(_) => panic!("it is ASCII"),
+        },
+        None => panic!("the identifier and the time are good"),
+    }
+}
+
+/// The shortest of these times, and the one in the middle.
+fn both(mut times: Vec<Duration>) -> [Duration; 2] {
+    times.sort();
+    [times[0], times[times.len() / 2]]
+}
+
+/// The times of two calls, which take turns.
+fn turns(count: usize, one: impl Fn() + Drop, two: impl Fn() + Drop) -> [[Duration; 2]; 2] {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for _ in 0..count {
+        let start = Instant::now();
+        one();
+        a.push(start.elapsed());
+        let start = Instant::now();
+        two();
+        b.push(start.elapsed());
+    }
+    [both(a), both(b)]
+}
+
+/// A message that its size, its identifier or its time refuses costs no HMAC.
+#[test]
+fn refused_at_once() {
+    let body = vec![7u8; 262144];
+    let list = signed(1, &body);
+    for (largest, id, stamp, reason) in [
+        (1usize, "a", "1000", Reason::TooLarge), (262144, "a.b", "1000", Reason::BadId), (262144, "a", "x", Reason::BadTime),
+        (262144, "a", "1", Reason::TooOld), (262144, "a", "9000", Reason::TooNew),
+    ] {
+        let (v, all) = (verifier(1, largest), verifier(1, 262144));
+        let (bad, good) = (headers(id, stamp, &list), headers("a", "1000", &list));
+        let [refused, accepted] = turns(
+            5,
+            || assert!(v.verify(&bad, &body, 1000).err() == Some(reason)),
+            || assert!(all.verify(&good, &body, 1000).is_ok()),
+        );
+        assert!(
+            (0..2).any(|i| refused[i] * 10 < accepted[i]),
+            "{reason:?}: {refused:?} against {accepted:?}",
+        );
+    }
+}
+
+/// A key that fits doesn't end the search: the first of four takes as long as the last.
+#[test]
+fn all_keys() {
+    let body = vec![7u8; 16384];
+    let v = verifier(4, 16384);
+    let (first, last) = (headers("a", "1000", &signed(1, &body)), headers("a", "1000", &signed(4, &body)));
+    let [a, b] = turns(
+        41,
+        || assert!(v.verify(&first, &body, 1000).is_ok()),
+        || assert!(v.verify(&last, &body, 1000).is_ok()),
+    );
+    assert!((0..2).any(|i| a[i] * 4 > b[i] * 3 && b[i] * 4 > a[i] * 3), "the first key: {a:?}, the last: {b:?}");
+}
+
+/// The times to answer each of the three lists of signatures. They take turns.
+fn lists(v: &Verifier, lists: &[String; 3], good: [bool; 3]) -> [[Duration; 2]; 3] {
+    let all = [headers("a", "1000", &lists[0]), headers("a", "1000", &lists[1]), headers("a", "1000", &lists[2])];
+    let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+    for _ in 0..500 {
+        for i in 0..3 {
+            let start = Instant::now();
+            let answer = v.verify(&all[i], b"x", 1000).is_ok();
+            let t = start.elapsed();
+            match i {
+                0 => a.push(t),
+                1 => b.push(t),
+                _ => c.push(t),
+            }
+            assert_eq!(answer, good[i]);
+        }
+    }
+    [both(a), both(b), both(c)]
+}
+
+/// Is what `a` takes more than `rest` within twice what `b` does, and the other way round?
+fn alike(a: [Duration; 2], b: [Duration; 2], rest: [Duration; 2]) -> bool {
+    (0..2).any(|i| {
+        let (x, y) = (a[i].saturating_sub(rest[i]), b[i].saturating_sub(rest[i]));
+        x * 2 > y && y * 2 > x
+    })
+}
+
+/// How long the compare takes doesn't say where the first wrong letter is, nor where the good signature is. The third
+/// list has signatures of another length, which are not compared: its time is what the rest of the work takes.
+#[test]
+fn all_letters() {
+    let v = verifier(1, 1);
+    let good = signed(1, b"x");
+    let begins = format!("v1,{}{}", if &good[3..4] == "A" { "B" } else { "A" }, &good[4..]);
+    let ends = format!("{}{}=", &good[..45], if &good[45..46] == "A" { "B" } else { "A" });
+    let many = |piece: &str| vec![piece; 84].join(" ");
+    let short = many(&good[..46]);
+    let [a, b, rest] = lists(&v, &[many(&begins), many(&ends), short.clone()], [false; 3]);
+    assert!(alike(a, b, rest), "wrong at the first letter: {a:?}, at the last: {b:?}, the rest: {rest:?}");
+    let [a, b, rest] = lists(
+        &v, &[format!("{good} {}", many(&ends)), format!("{} {good}", many(&ends)), format!("{good} {short}")], [true; 3],
+    );
+    assert!(alike(a, b, rest), "the good one first: {a:?}, last: {b:?}, the rest: {rest:?}");
+}

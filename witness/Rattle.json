@@ -1,0 +1,10 @@
+{
+  "name": "witness",
+  "version": "0.1.0",
+  "crates": {
+    "witness": {"path": ".", "deps": ["std", "signed_webhook"]}
+  },
+  "packages": {
+    "signed-webhook": {"version": "0.1.0", "path": ".."}
+  }
+}

@@ -1,0 +1,95 @@
+//! Times the compare of `signed_webhook` by the place of the first wrong byte, in a random order, and writes the raw
+//! times: for each one, the compare (0: `same`, 1: one that stops at the first difference, 2: all of `verify`, 3: `base64`), the
+//! place, and the nanoseconds in 4 bytes. This build has `same` and `base64` made public, and nothing else changed.
+//!
+//! Places 0, 1 and 2 are the first letter, one in the middle and the last. Place 3 is the first letter once more: what is
+//! seen between 0 and 3 is the instrument and not the compare. All places use the same memory, and are written with the
+//! same steps before each time: only the letters differ. Else the time of an address is measured too.
+
+use signed_webhook::{base64, same, Key, Verifier};
+use std::io::Write;
+use std::time::Instant;
+
+/// The control: what a compare must not do.
+#[inline(never)]
+fn early(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn main() {
+    let key = Key::from_bytes((1u8..33).collect()).unwrap();
+    let body = b"{\"event_type\":\"ping\"}";
+    let good = key.sign(b"msg_1", b"1735689600", body).unwrap();
+    let hooks = match Verifier::new(vec![key], 300, 1000) {
+        Ok(h) => h,
+        Err(_) => panic!("good settings"),
+    };
+    let mut headers = vec![
+        ("webhook-id".to_string(), "msg_1".to_string()),
+        ("webhook-timestamp".to_string(), "1735689600".to_string()),
+        ("webhook-signature".to_string(), String::with_capacity(64)),
+    ];
+    // The first byte after `v1,`, one in the middle, the last before `=`, and the first again.
+    let places = [3usize, 24, 45, 3];
+    let mut out: Vec<u8> = Vec::new();
+    let mut x = 88172645463325252u64;
+    let mut yes = 0u32;
+    let mut buffer = good.clone();
+    // Tags whose letters are all `A`, all `/` but the last, half of each, and all `A` again.
+    let fills = [(0u8, 0u8), (255, 255), (0, 255), (0, 0)];
+    let mut tag = vec![0u8; 32];
+    for _ in 0..12000000u32 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let what = (x >> 20) % 4;
+        let place = ((x >> 40) % 4) as usize;
+        for i in 0..buffer.len() {
+            let wrong = (i == places[place]) as u8;
+            buffer[i] = good[i] ^ wrong;
+        }
+        let list = buffer.as_slice();
+        for i in 0..32 {
+            tag[i] = if i % 2 == 0 { fills[place].0 } else { fills[place].1 };
+        }
+        let text = match std::str::from_utf8(list) {
+            Ok(t) => t,
+            Err(_) => panic!("ASCII"),
+        };
+        headers[2].1.clear();
+        headers[2].1.push_str(text);
+        let start = Instant::now();
+        if what == 0 {
+            for _ in 0..32 {
+                if same(list, &good) { yes += 1; }
+            }
+        } else if what == 1 {
+            for _ in 0..32 {
+                if early(list, &good) { yes += 1; }
+            }
+        } else if what == 3 {
+            for _ in 0..32 {
+                if base64(core::hint::black_box(&tag)).len() != 44 { yes += 1; }
+            }
+        } else if hooks.verify(&headers, body, 1735689600).is_ok() {
+            yes += 1;
+        }
+        let t = start.elapsed().as_nanos() as u32;
+        out.push(what as u8);
+        out.push(place as u8);
+        out.extend_from_slice(&t.to_le_bytes());
+    }
+    if yes != 0 || std::io::stdout().write_all(&out).is_err() {
+        panic!("a wrong signature was accepted, or the times can't be written");
+    }
+}

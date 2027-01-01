@@ -1,0 +1,85 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Some, true, ◌⊎◌
+from Rattle.signed_webhook.crate.given use
+  base64-given, decode-given, find-given, good_id-given, is_name-given, one_key-given, one_of-given, pieces-given, same-given, seconds-given
+from Rattle.signed_webhook.specs use Octets, OneKey, OneOf, base64 as base64_of, digits, is_name as is_name_of, message, no_dot, split, value, values
+from native.List use get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌↔◌
+from std.Path use ◌≡◌
+
+-- What is written, and then the base64 of the rest, is the whole.
+abbrev pub base64 {𝓁} : base64-given {𝓁, _}
+base64 = record {
+  loop-rest = λ now. now.out ++ base64_of now.rest.now ≡ base64_of now.args.bytes.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub seconds {𝓁} : seconds-given {𝓁, _}
+seconds = record {
+  loop-b = λ now. (digits now.text.now ≡ digits now.b-iterator)
+      × (value now.b-iterator now.n ≡ value now.text.now 0) × (now.n ≤ 999999999999);
+}
+
+abbrev pub good_id {𝓁} : good_id-given {𝓁, _}
+good_id = record {
+  loop-b = λ now. no_dot now.id.now ≡ no_dot now.b-iterator;
+}
+
+abbrev pub pieces {𝓁} : pieces-given {𝓁, _}
+pieces = record {
+  loop-b = λ now. now.all ++ split now.piece now.b-iterator ≡ split [] now.header.now;
+}
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  loop-i = λ now. (now.a.now ≡ now.args.a.now) × (now.b.now ≡ now.args.b.now)
+      × (length now.args.a.now ≡ length now.args.b.now) × (now.i ≤ length now.args.a.now)
+      × ((now.diff ≡ 0) ↔ ((k : ℕ) → k < now.i → get_elem? now.args.a.now k ≡ get_elem? now.args.b.now k));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+-- What is found comes from a piece that was read, and a piece that fits was found or is still to be read.
+abbrev pub one_of {𝓁} : one_of-given {𝓁, _}
+one_of = record {
+  loop-piece = λ now. (now.found ≡ true → OneOf now.args.pieces.now now.args.expected.now)
+      × (OneOf now.piece-iterator now.args.expected.now → OneOf now.args.pieces.now now.args.expected.now)
+      × (OneOf now.args.pieces.now now.args.expected.now
+          → (now.found ≡ true) ⊎ OneOf now.piece-iterator now.args.expected.now);
+}
+
+abbrev pub one_key {𝓁} : one_key-given {𝓁, _}
+one_key = record {
+  loop-key = λ now.
+      let text = message now.args.id.now now.args.stamp.now now.args.body.now in
+      let pieces = now.args.pieces.now in
+      (now.found ≡ true → OneKey now.args.keys.now pieces text)
+      × (OneKey now.key-iterator pieces text → OneKey now.args.keys.now pieces text)
+      × (OneKey now.args.keys.now pieces text → (now.found ≡ true) ⊎ OneKey now.key-iterator pieces text);
+}
+
+abbrev pub is_name {𝓁} : is_name-given {𝓁, _}
+is_name = record {
+  loop-a = λ now. is_name_of now.a.now now.b.now ≡ is_name_of now.args.text.now now.args.name.now;
+  loop-a-measure = λ now. length now.a;
+}
+
+abbrev pub find {𝓁} : find-given {𝓁, _}
+find = record {
+  loop-header = λ now.
+      let all = values now.args.name.now now.args.headers.now in
+      let rest = values now.args.name.now now.header-iterator in
+      (now.found ≡ None → all ≡ rest)
+      × ((v : List ℕ) → now.found ≡ Some (record { now = v }) → all ≡ v ∷ rest);
+}
+
+-- If the text is the base64 of some bytes, then those that were read are their start, and the rest is the base64 of the others.
+abbrev pub decode {𝓁} : decode-given {𝓁, _}
+decode = record {
+  loop-rest = λ now. (k : List ℕ) → Octets k → now.args.text.now ≡ base64_of k
+      → (t : List ℕ) × Octets t × (k ≡ now.bytes ++ t) × (now.rest.now ≡ base64_of t);
+  loop-rest-measure = λ now. length now.rest;
+}

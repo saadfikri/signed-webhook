@@ -1,0 +1,6 @@
+#![targets("x86_64-linux")]
+
+//! HMAC-SHA-256, proved. The code is in `code.rt`; this root keeps it from any input and output.
+
+mod code;
+pub use code::*;

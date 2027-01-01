@@ -1,0 +1,29 @@
+-- A request that is genuine is not refused by `check`: what `find` gave are the three values of the statement.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Verify {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.signed_webhook.specs use Genuine
+use Rattle.signed_webhook.crate.needs {𝓁} as needs
+from std.List use List
+from std.Path use sym, ◌≡◌
+
+pub impl-Verifier-verify_named-returns-in-Refused-clause-all :
+  needs.impl-Verifier-verify_named-returns-in-Refused-clause-all-goal
+impl-Verifier-verify_named-returns-in-Refused-clause-all known id sent verified =
+    let self = known.args.self.now in
+    let body = known.args.body.now in
+    let now = known.args.now in
+    let stamp = verified.0 in
+    let list = verified.1 in
+    let is-id : known.in-Once.field-0.now ≡ id =
+      grind only (known.find.ensures.all id verified.2, known.in-Once.is) in
+    let is-stamp : known.in-Once-find.field-0.now ≡ stamp =
+      grind only (known.find-2.ensures.all stamp verified.3, known.in-Once-find.is) in
+    let is-list : known.in-Once-find-2.field-0.now ≡ list =
+      grind only (known.find-3.ensures.all list verified.4, known.in-Once-find-2.is) in
+    let genuine : Genuine self.keys self.tolerance self.largest known.in-Once.field-0.now known.in-Once-find.field-0.now
+        known.in-Once-find-2.field-0.now body now sent =
+      rw (is-id, is-stamp, is-list) verified.5 in
+    absurd (grind only (known.check.ensures.all sent genuine, known.in-Refused.is))

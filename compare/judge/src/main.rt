@@ -1,0 +1,101 @@
+//! Reads messages on the standard input, as `compare.py` writes them, and says what `Verifier` answers for each one, and
+//! what `sign` gives for the message before it was changed.
+
+use signed_webhook::{Key, Reason, Verifier};
+use std::io::{Read, Write};
+
+/// Cuts `n` bytes off the start.
+fn take<'a>(rest: &mut &'a [u8], n: usize) -> &'a [u8] {
+    let all = *rest;
+    *rest = &all[n..];
+    &all[..n]
+}
+
+fn number(rest: &mut &[u8], bytes: usize) -> u64 {
+    let mut n = 0u64;
+    for &b in take(rest, bytes) {
+        n = n * 256 + b as u64;
+    }
+    n
+}
+
+fn field<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
+    let n = number(rest, 4) as usize;
+    take(rest, n)
+}
+
+fn text(rest: &mut &[u8]) -> String {
+    match String::from_utf8(field(rest).to_vec()) {
+        Ok(t) => t,
+        Err(_) => panic!("compare.py writes UTF-8"),
+    }
+}
+
+fn letter(reason: Reason) -> u8 {
+    match reason {
+        Reason::MissingHeader => b'm',
+        Reason::RepeatedHeader => b'r',
+        Reason::BadId => b'i',
+        Reason::BadTime => b't',
+        Reason::TooOld => b'o',
+        Reason::TooNew => b'n',
+        Reason::TooLarge => b'l',
+        Reason::BadSignature => b's',
+    }
+}
+
+fn main() {
+    let mut input = Vec::new();
+    if std::io::stdin().read_to_end(&mut input).is_err() {
+        panic!("can't read");
+    }
+    let mut rest = input.as_slice();
+    let mut out: Vec<u8> = Vec::new();
+    while !rest.is_empty() {
+        let now = number(&mut rest, 8);
+        let count = number(&mut rest, 4);
+        let mut keys = Vec::new();
+        for _ in 0..count {
+            keys.push(match Key::from_bytes(field(&mut rest).to_vec()) {
+                Some(k) => k,
+                None => panic!("compare.py gives good keys"),
+            });
+        }
+        let first = keys[0].clone();
+        let hooks = match Verifier::new(keys, 300, 1048576) {
+            Ok(h) => h,
+            Err(_) => panic!("compare.py gives 1 to 4 keys"),
+        };
+        let count = number(&mut rest, 4);
+        let mut headers = Vec::new();
+        for _ in 0..count {
+            let name = text(&mut rest);
+            let value = text(&mut rest);
+            headers.push((name, value));
+        }
+        let body = field(&mut rest);
+        let id = field(&mut rest);
+        let stamp = field(&mut rest);
+        let signed = field(&mut rest);
+        match hooks.verify(&headers, body, now) {
+            Ok(event) => {
+                if event.body() != body || event.id().len() == 0 {
+                    panic!("another body");
+                }
+                out.push(b'A');
+                out.extend_from_slice(&event.sent().to_be_bytes());
+            }
+            Err(reason) => {
+                out.push(letter(reason));
+                out.extend_from_slice(&[0; 8]);
+            }
+        }
+        match first.sign(id, stamp, signed) {
+            Some(list) => out.extend_from_slice(&list),
+            None => panic!("compare.py gives a good identifier and time"),
+        }
+    }
+    if std::io::stdout().write_all(&out).is_err() {
+        panic!("can't write");
+    }
+}

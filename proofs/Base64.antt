@@ -1,0 +1,45 @@
+-- One step of `base64`, and its two ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Base64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌
+use Rattle.signed_webhook.crate.needs {𝓁} as needs
+from Rattle.signed_webhook.specs use base64, letter
+from RattleGenerated.Prelude use Some
+from native.List use drop, get_elem?, length
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub three : (l : List ℕ) (a b c : ℕ) → get_elem? l 0 ≡ Some a → get_elem? l 1 ≡ Some b → get_elem? l 2 ≡ Some c
+    → base64 l ≡ letter (a / 4) ∷ letter (a % 4 * 16 + b / 16) ∷ letter (b % 16 * 4 + c / 64) ∷ letter (c % 64)
+        ∷ base64 (drop 3 l)
+three (x ∷ y ∷ z ∷ rest) a b c ha hb hc = grind
+three (x ∷ y ∷ []) a b c ha hb hc = absurd (grind only (hc))
+three (x ∷ []) a b c ha hb hc = absurd (grind only (hb))
+three [] a b c ha hb hc = absurd (grind only (ha))
+
+pub two : (l : List ℕ) (a b : ℕ) → length l ≡ 2 → get_elem? l 0 ≡ Some a → get_elem? l 1 ≡ Some b
+    → base64 l ≡ letter (a / 4) ∷ letter (a % 4 * 16 + b / 16) ∷ letter (b % 16 * 4) ∷ 61 ∷ []
+two (x ∷ y ∷ []) a b _ ha hb = grind
+two (x ∷ y ∷ z ∷ rest) a b long _ _ = absurd (omega only long)
+two (x ∷ []) a b long _ _ = absurd (omega only long)
+two [] a b long _ _ = absurd (omega only long)
+
+pub one : (l : List ℕ) (a : ℕ) → length l ≡ 1 → get_elem? l 0 ≡ Some a
+    → base64 l ≡ letter (a / 4) ∷ letter (a % 4 * 16) ∷ 61 ∷ 61 ∷ []
+one (x ∷ []) a _ ha = grind
+one (x ∷ y ∷ rest) a long _ = absurd (omega only long)
+one [] a long _ = absurd (omega only long)
+
+pub none : (l : List ℕ) → length l ≡ 0 → base64 l ≡ []
+none [] _ = refl
+none (x ∷ rest) long = absurd (omega only long)
+
+pub base64-returns : needs.base64-returns-goal
+base64-returns known =
+    let out = known.loop-rest.out in
+    let empty : length known.loop-rest.rest.now ≡ 0 =
+      omega (known.loop-rest-test.is, known.len.ensures.value, known.if-len-eq2.is, known.len-2.ensures.value,
+        known.if-len-eq1.is, known.len-3.ensures.value) in
+    sym (append-nil out) ∙ ap (λ text. out ++ text) (sym (none known.loop-rest.rest.now empty)) ∙ known.loop-rest.invariant

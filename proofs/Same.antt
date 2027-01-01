@@ -1,0 +1,73 @@
+-- `same` is equality. `step` and the goals follow those of `ct::eq` in stack/crypto/aead/proofs of Rattle
+-- (Copyright 2026 Open Rattle contributors, Apache-2.0), whose loop is a `for`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Same {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.signed_webhook.crate.needs {𝓁} use
+  same-loop-i-preserved-goal, same-returns-clause-all-goal, same-returns-clause-yes-goal
+from RattleGenerated.Prelude use Some, bit_or, bit_xor, inl, inr
+from native.Bits use bit_or-eq-zero_iff, bit_xor-eq-zero_iff
+from native.List use get_elem?, length
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Alike : List ℕ → List ℕ → ℕ → Type 0
+Alike a b n = (k : ℕ) → k < n → get_elem? a k ≡ get_elem? b k
+
+step : (a b : List ℕ) (i d ea eb : ℕ) → get_elem? a i ≡ Some ea → get_elem? b i ≡ Some eb
+    → ((d ≡ 0) ↔ Alike a b i) → (bit_or d (bit_xor ea eb) ≡ 0) ↔ Alike a b (i + 1)
+unfolding Alike
+step a b i d ea eb ha hb inv =
+    ( λ z k hk.
+        let both = (bit_or-eq-zero_iff d (bit_xor ea eb)).0 z in
+        let same : ea ≡ eb = (bit_xor-eq-zero_iff ea eb).0 both.1 in
+        let old = inv.0 both.0 in
+        let cases : (k < i) ⊎ (k ≡ i) = omega in
+        elim cases [
+          | inl lt ↦ old k lt
+          | inr eq ↦ rw eq (ha ∙ ap Some same ∙ sym hb)
+        ],
+      λ all.
+        (bit_or-eq-zero_iff d (bit_xor ea eb)).1
+          ( inv.1 (λ k hk. all k (omega only hk)),
+            (bit_xor-eq-zero_iff ea eb).1 (let e : get_elem? a i ≡ get_elem? b i = all i omega in grind only (ha, hb, e)) ) )
+
+ext : (a b : List ℕ) → length a ≡ length b → Alike a b (length a) → a ≡ b
+unfolding Alike
+ext [] [] _ _ = refl
+ext [] (y ∷ b) bad _ = absurd (omega only bad)
+ext (x ∷ a) [] bad _ = absurd (omega only bad)
+ext (x ∷ a) (y ∷ b) long all =
+    let first : Some x ≡ Some y = all 0 omega in
+    let head : x ≡ y = grind only (first) in
+    let rest : a ≡ b = ext a b (omega only long) (λ k small. all (suc k) (omega only small)) in
+    rw (head, rest) refl
+
+pub same-loop-i-preserved : same-loop-i-preserved-goal
+same-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.loop-i.i in
+    let inside : i + 1 ≤ length a = grind only (known.loop-i-test.is, inv.0, inv.2, known.len-3.ensures.value) in
+    let ha : get_elem? a i ≡ Some known.element-a.value = grind only (known.element-a.is, inv.0) in
+    let hb : get_elem? b i ≡ Some known.element-b.value = grind only (known.element-b.is, inv.1) in
+    rw (known.diff.is, known.i.is)
+      (inv.0, inv.1, inv.2, inside, step a b i known.loop-i.diff known.element-a.value known.element-b.value ha hb inv.4)
+
+pub same-returns-clause-yes : same-returns-clause-yes-goal
+same-returns-clause-yes known = λ z.
+    let inv = known.loop-i.invariant in
+    let a = known.args.a.now in
+    let fin : known.loop-i.i ≡ length a = grind only (known.loop-i-test.is, inv.0, inv.3, known.len-3.ensures.value) in
+    let zero : known.loop-i.diff ≡ 0 = grind only (z, known.black_box.ensures.value) in
+    ext a known.args.b.now inv.2 (subst (λ n. Alike a known.args.b.now n) fin (inv.4.0 zero))
+
+pub same-returns-clause-all : same-returns-clause-all-goal
+same-returns-clause-all known = λ equal.
+    let inv = known.loop-i.invariant in
+    let zero : known.loop-i.diff ≡ 0 = inv.4.1 (λ k _. ap (λ it. get_elem? it k) equal) in
+    grind only (zero, known.black_box.ensures.value)

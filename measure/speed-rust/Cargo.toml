@@ -1,0 +1,12 @@
+[package]
+name = "other"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+standardwebhooks = "1"
+http = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1

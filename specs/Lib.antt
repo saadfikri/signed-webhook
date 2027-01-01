@@ -1,0 +1,129 @@
+-- What a genuine webhook is, after the specification of Standard Webhooks (the scheme `v1`), and the base64 of RFC 4648,
+-- section 4. Bytes are numbers below 256, and a text is the list of its bytes. Nothing here is code.
+
+pub mod Examples
+pub mod Unique
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.signed_webhook.types use Key
+from Rattle.signed_webhook_hmac.specs use hmac
+from RattleGenerated.Prelude use cond, eqb, leb, ltb, ◌&&◌, ◌⊎◌, ⊤
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- RFC 4648, table 1: `A` to `Z`, `a` to `z`, `0` to `9`, `+` and `/`.
+abbrev pub letter : ℕ → ℕ
+letter n = cond (ltb n 26) (n + 65) (cond (ltb n 52) (n + 71) (cond (ltb n 62) (n - 4) (cond (eqb n 62) 43 47)))
+
+-- Three bytes are four letters. At the end, one or two bytes are filled with zero bits, and the text with `=` (61).
+abbrev pub base64 : List ℕ → List ℕ
+base64 [] = []
+base64 (a ∷ []) = [ letter (a / 4), letter (a % 4 * 16), 61, 61 ]
+base64 (a ∷ b ∷ []) = [ letter (a / 4), letter (a % 4 * 16 + b / 16), letter (b % 16 * 4), 61 ]
+base64 (a ∷ b ∷ c ∷ rest) =
+    letter (a / 4) ∷ letter (a % 4 * 16 + b / 16) ∷ letter (b % 16 * 4 + c / 64) ∷ letter (c % 64) ∷ base64 rest
+
+-- The signed text: the identifier, a full stop (46), the time as it was sent, a full stop, and the body.
+abbrev pub message : (id stamp body : List ℕ) → List ℕ
+message id stamp body = id ++ (46 ∷ (stamp ++ (46 ∷ body)))
+
+-- The signature of a text under a key: `v1,` and the HMAC in base64.
+abbrev pub signature : (key text : List ℕ) → List ℕ
+signature key text = 118 ∷ 49 ∷ 44 ∷ base64 (hmac key text)
+
+-- The pieces of a text between its spaces (32). `piece` is the start of the first one.
+abbrev pub split : (piece text : List ℕ) → List (List ℕ)
+split piece [] = [ piece ]
+split piece (x ∷ xs) = cond (eqb x 32) (piece ∷ split [] xs) (split (piece ++ [ x ]) xs)
+
+-- One of the pieces is `expected`, whole.
+abbrev pub OneOf : List (List ℕ) → List ℕ → Type 0
+OneOf [] expected = ⊥
+OneOf (p ∷ rest) expected = (p ≡ expected) ⊎ OneOf rest expected
+
+-- One of the keys made one of the pieces.
+abbrev pub OneKey : (keys : List Key) (pieces : List (List ℕ)) → List ℕ → Type 0
+OneKey [] pieces text = ⊥
+OneKey (key ∷ rest) pieces text = OneOf pieces (signature key.bytes text) ⊎ OneKey rest pieces text
+
+abbrev pub digits : List ℕ → Bool
+digits [] = true
+digits (x ∷ xs) = cond (leb 48 x && leb x 57) (digits xs) false
+
+-- The number that the digits write after `before`.
+abbrev pub value : List ℕ → ℕ → ℕ
+value [] before = before
+value (x ∷ xs) before = value xs (before * 10 + (x - 48))
+
+-- The text writes the time n: 1 to 20 digits, and a number of at most 12 digits.
+abbrev pub Time : List ℕ → ℕ → Type 0
+Time text n = (1 ≤ length text) × (length text ≤ 20) × (digits text ≡ true) × (n ≡ value text 0) × (n ≤ 999999999999)
+
+abbrev pub no_dot : List ℕ → Bool
+no_dot [] = true
+no_dot (x ∷ xs) = cond (eqb x 46) false (no_dot xs)
+
+-- An identifier: 1 to 256 bytes, and no full stop, so that the signed text can be cut in one way only.
+abbrev pub Id : List ℕ → Type 0
+Id id = (1 ≤ length id) × (length id ≤ 256) × (no_dot id ≡ true)
+
+-- The message is genuine: one of the keys signed this identifier, this time and this body, and the time `sent` is at
+-- most `tolerance` seconds from `now`, before or after it. The sizes are limits of this package.
+abbrev pub Genuine :
+    (keys : List Key) (tolerance largest : ℕ) (id stamp signatures body : List ℕ) (now sent : ℕ) → Type 0
+Genuine keys tolerance largest id stamp signatures body now sent =
+    Id id × Time stamp sent
+    × (sent ≤ now + tolerance) × (now ≤ sent + tolerance)
+    × (length signatures ≤ 4096) × (length body ≤ largest)
+    × OneKey keys (split [] signatures) (message id stamp body)
+
+-- A capital letter of ASCII as its small one.
+abbrev pub lower : ℕ → ℕ
+lower x = cond (leb 65 x && leb x 90) (x + 32) x
+
+-- The text is this name, whatever the case of the text's letters.
+abbrev pub is_name : (text name : List ℕ) → Bool
+is_name [] [] = true
+is_name [] (y ∷ ys) = false
+is_name (x ∷ xs) [] = false
+is_name (x ∷ xs) (y ∷ ys) = cond (eqb (lower x) y) (is_name xs ys) false
+
+-- The values of the headers of this name, in their order.
+abbrev pub values : (name : List ℕ) → List (List ℕ × List ℕ) → List (List ℕ)
+values name [] = []
+values name (header ∷ rest) = cond (is_name header.0 name) (header.1 ∷ values name rest) (values name rest)
+
+-- The three names, in small letters: of the identifier, the time and the signatures.
+-- `webhook-id`, `webhook-timestamp`, `webhook-signature`:
+abbrev pub webhook : List ℕ × List ℕ × List ℕ
+webhook =
+  ( [ 119, 101, 98, 104, 111, 111, 107, 45, 105, 100 ]
+  , [ 119, 101, 98, 104, 111, 111, 107, 45, 116, 105, 109, 101, 115, 116, 97, 109, 112 ]
+  , [ 119, 101, 98, 104, 111, 111, 107, 45, 115, 105, 103, 110, 97, 116, 117, 114, 101 ] )
+
+-- `svix-id`, `svix-timestamp`, `svix-signature`:
+abbrev pub svix : List ℕ × List ℕ × List ℕ
+svix =
+  ( [ 115, 118, 105, 120, 45, 105, 100 ]
+  , [ 115, 118, 105, 120, 45, 116, 105, 109, 101, 115, 116, 97, 109, 112 ]
+  , [ 115, 118, 105, 120, 45, 115, 105, 103, 110, 97, 116, 117, 114, 101 ] )
+
+-- The request is genuine: each of the three headers is there once, and what they hold is genuine with this body.
+abbrev pub Verified :
+    (names : List ℕ × List ℕ × List ℕ) (keys : List Key) (tolerance largest : ℕ)
+    (headers : List (List ℕ × List ℕ)) (body : List ℕ) (now : ℕ) (id : List ℕ) (sent : ℕ) → Type 0
+Verified names keys tolerance largest headers body now id sent =
+    (stamp : List ℕ) × (signatures : List ℕ)
+    × (values names.0 headers ≡ [ id ]) × (values names.1 headers ≡ [ stamp ]) × (values names.2 headers ≡ [ signatures ])
+    × Genuine keys tolerance largest id stamp signatures body now sent
+
+-- Each number is below 256, as a byte is.
+abbrev pub Octets : List ℕ → Type 0
+Octets [] = ⊤
+Octets (x ∷ xs) = (x ≤ 255) × Octets xs
+
+-- `whsec_`, the start of a secret.
+abbrev pub whsec : List ℕ
+whsec = [ 119, 104, 115, 101, 99, 95 ]

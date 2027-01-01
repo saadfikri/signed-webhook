@@ -1,0 +1,360 @@
+//! A small HTTP server that receives webhooks, refuses what `signed-webhook` does not find genuine, and writes each
+//! identifier once into a file, for another program to act on.
+//!
+//!     WEBHOOK_SECRET=whsec_...[,whsec_...] receiver ADDRESS FILE [TOLERANCE]
+//!
+//! This is an example, and no proof covers it: the proof is about the package that it calls. It speaks plain HTTP, so it
+//! belongs behind a server that speaks TLS. FILE starts with a line that says whose it is, and each message is one line
+//! more: the identifier, the time, and the body, the first and the last in hexadecimal. The answer 200 is only sent once
+//! the line is on the disk. A message that is already in the file gets 200 too, and no second line. A line that a crash
+//! cut short is taken away at the next start: its sender got no answer, and sends the message again. A file that does
+//! not start with that first line, or with a cut part of it, is refused and left as it is.
+//!
+//! What it does not do: it never forgets an identifier, so its memory grows with the file, by about 100 bytes for each
+//! message with a short identifier. A second message with the same identifier is dropped, also if its body is another.
+//! It reads slowly from who sends slowly, for at most 10 seconds and 256 at a time; more get 503. So the server in
+//! front has to gather whole requests and to limit connections. It answers before it has read a body that is too large,
+//! so the sender may see a broken connection and not the 413. If a write fails, if FILE was renamed, or if there is
+//! no memory left, it stops, so something has to start it again.
+
+#![dialect(Rust)]
+
+use signed_webhook::{Key, Verifier};
+use std::collections::BTreeSet;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+const MOST_CONNECTIONS: usize = 256;
+const MOST_HEAD: usize = 16384;
+const MOST_BODY: usize = 1048576;
+/// How long a whole request may take to arrive.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// The first line of the file. Without it, the file of somebody else could be taken for a line that a crash cut short.
+const FIRST: &[u8] = b"messages that the receiver of signed-webhook wrote\n";
+
+/// The messages that came.
+struct Inbox {
+    path: String,
+    file: File,
+    seen: BTreeSet<Vec<u8>>,
+}
+
+impl Inbox {
+    /// Adds the message if it is new. Says whether it was.
+    fn add(&mut self, id: &[u8], sent: u64, body: &[u8]) -> bool {
+        if self.seen.contains(id) {
+            return false;
+        }
+        if !is_at(&self.file, &self.path) {
+            // Somebody renamed or removed the file, as a tool that turns logs does. A second server could open the new one.
+            eprintln!("receiver: {} is not the file that was opened", self.path);
+            std::process::exit(1);
+        }
+        let mut line = Vec::with_capacity(2 * (id.len() + body.len()) + 24);
+        hex(&mut line, id);
+        line.extend_from_slice(format!(" {sent} ").as_bytes());
+        hex(&mut line, body);
+        line.push(b'\n');
+        if let Err(e) = self.file.write_all(&line).and_then(|_| self.file.sync_data()) {
+            // Nobody knows what is in the file now. The next start looks, and who got no answer sends again.
+            eprintln!("receiver: can't write a message: {e}");
+            std::process::exit(1);
+        }
+        self.seen.insert(id.to_vec());
+        true
+    }
+}
+
+/// Whether the file is still the one of this name.
+fn is_at(file: &File, path: &str) -> bool {
+    match (file.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+fn hex(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        out.push(b"0123456789abcdef"[(b / 16) as usize]);
+        out.push(b"0123456789abcdef"[(b % 16) as usize]);
+    }
+}
+
+fn from_hex(text: &[u8]) -> Option<Vec<u8>> {
+    fn digit(c: u8) -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        }
+    }
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for pair in text.chunks(2) {
+        out.push(digit(pair[0])? * 16 + digit(pair[1])?);
+    }
+    Some(out)
+}
+
+/// Opens the file for this program alone, reads which messages are there, and takes away a last line that has no end.
+/// It changes nothing in a file that is not of this program.
+fn open(path: &str) -> io::Result<Inbox> {
+    let mut file = OpenOptions::new().read(true).append(true).create(true).mode(0o600).open(path)?;
+    if file.try_lock().is_err() {
+        return Err(io::Error::other("another program has it open"));
+    }
+    if !is_at(&file, path) {
+        return Err(io::Error::other("it was renamed just now"));
+    }
+    if file.metadata()?.mode() & 0o077 != 0 {
+        return Err(io::Error::other("others can read or write it; chmod 600 first"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut lines = BufReader::new(&file);
+    let mut line = Vec::new();
+    Read::take(&mut lines, FIRST.len() as u64).read_to_end(&mut line)?;
+    if !FIRST.starts_with(&line) {
+        return Err(io::Error::other("it does not start as a file of this program. It was left as it is; give a new name"));
+    }
+    // A new file, or one that a crash left without a whole first line.
+    let new = line.len() < FIRST.len();
+    let mut whole = if new { 0 } else { FIRST.len() as u64 };
+    while !new {
+        line.clear();
+        let n = lines.read_until(b'\n', &mut line)?;
+        if n == 0 || line[n - 1] != b'\n' {
+            break;
+        }
+        whole += n as u64;
+        let mut parts = line.split(|&b| b == b' ');
+        // `add` writes three fields: the identifier, the time and the body. The last one ends before the end of the line.
+        let fields = (parts.next().and_then(from_hex), parts.next(), parts.next(), parts.next());
+        match fields {
+            (Some(id), Some(sent), Some([body @ .., b'\n']), None)
+                if !sent.is_empty() && sent.iter().all(|b| b.is_ascii_digit()) && from_hex(body).is_some() =>
+            {
+                seen.insert(id);
+            }
+            _ => return Err(io::Error::other("it holds a line that this program did not write")),
+        }
+    }
+    drop(lines);
+    file.set_len(whole)?;
+    if new {
+        file.write_all(FIRST)?;
+    }
+    // Also what an earlier run wrote and had no time to sync, and the name of a new file.
+    file.sync_all()?;
+    let folder = match Path::new(path).parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    File::open(folder)?.sync_all()?;
+    Ok(Inbox { path: path.to_string(), file, seen })
+}
+
+struct Request {
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+/// Reads one request. `Err` is the status to answer, 0 for none.
+fn read(stream: &mut TcpStream) -> Result<Request, u16> {
+    // `now` would end the program if the system refused the clock.
+    let Ok(start) = Instant::try_now() else {
+        return Err(500);
+    };
+    let end = start + PATIENCE;
+    let mut data = Vec::new();
+    let mut piece = [0u8; 4096];
+    // What was searched already is not searched again.
+    let mut from = 0;
+    let head = loop {
+        if let Some(i) = data[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            if from + i > MOST_HEAD {
+                return Err(431);
+            }
+            break from + i;
+        }
+        from = data.len().saturating_sub(3);
+        if data.len() > MOST_HEAD {
+            return Err(431);
+        }
+        more(stream, &mut data, &mut piece, end)?;
+    };
+    let text = match std::str::from_utf8(&data[..head]) {
+        Ok(t) => t.to_string(),
+        Err(_) => return Err(400),
+    };
+    // A server in front may read such a line in another way.
+    if text.replace("\r\n", "").bytes().any(|b| b < 32 && b != b'\t' || b == 127) {
+        return Err(400);
+    }
+    let mut lines = text.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    if !first.ends_with(" HTTP/1.1") && !first.ends_with(" HTTP/1.0") {
+        return Err(400);
+    }
+    if !first.starts_with("POST ") {
+        return Err(405);
+    }
+    let mut headers = Vec::new();
+    let mut length = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(400);
+        };
+        if name.is_empty() || name.contains(' ') || name.contains('\t') {
+            return Err(400);
+        }
+        let value = value.trim_matches(|c| c == ' ' || c == '\t');
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(411);
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some() || value.is_empty() || value.len() > 9 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(400);
+            }
+            length = value.parse::<usize>().ok();
+        }
+        headers.push((name.to_string(), value.to_string()));
+    }
+    let Some(length) = length else {
+        return Err(411);
+    };
+    if length > MOST_BODY {
+        return Err(413);
+    }
+    let mut body = data[head + 4..].to_vec();
+    while body.len() < length {
+        more(stream, &mut body, &mut piece, end)?;
+    }
+    body.truncate(length);
+    Ok(Request { headers, body })
+}
+
+/// Reads what is there. Nothing, a failure, or a time that is up ends the request.
+fn more(stream: &mut TcpStream, data: &mut Vec<u8>, piece: &mut [u8], end: Instant) -> Result<(), u16> {
+    let Ok(now) = Instant::try_now() else {
+        return Err(500);
+    };
+    let left = end.saturating_duration_since(now);
+    if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+        return Err(408);
+    }
+    match stream.read(piece) {
+        Ok(0) => Err(0),
+        Ok(n) => {
+            data.extend_from_slice(&piece[..n]);
+            Ok(())
+        }
+        Err(_) => Err(408),
+    }
+}
+
+/// The status for one request, and a word. Who sent it learns nothing of why it is refused.
+fn answer(request: &Request, hooks: &Verifier, inbox: &Mutex<Inbox>) -> (u16, &'static str) {
+    let now = match UNIX_EPOCH.try_elapsed() {
+        Ok(d) => d.as_secs(),
+        Err(_) => return (500, "the clock is wrong"),
+    };
+    let event = match hooks.verify(&request.headers, &request.body, now) {
+        Ok(event) => event,
+        Err(_) => return (401, "refused"),
+    };
+    let mut inbox = match inbox.lock() {
+        Ok(i) => i,
+        Err(_) => return (500, "error"),
+    };
+    if inbox.add(event.id(), event.sent(), event.body()) {
+        (200, "new")
+    } else {
+        (200, "already here")
+    }
+}
+
+fn serve(mut stream: TcpStream, hooks: &Verifier, inbox: &Mutex<Inbox>) {
+    let (status, word) = match read(&mut stream) {
+        Ok(request) => answer(&request, hooks, inbox),
+        Err(0) => return,
+        Err(status) => (status, "not a request for this server"),
+    };
+    let text = format!("HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{word}", word.len());
+    let _ = stream.set_write_timeout(Some(PATIENCE));
+    let _ = stream.write_all(text.as_bytes());
+}
+
+fn fail(why: &str) -> ! {
+    eprintln!("receiver: {why}");
+    std::process::exit(2)
+}
+
+fn main() {
+    let words: Vec<String> = std::env::args().collect();
+    if words.len() < 3 || words.len() > 4 {
+        fail("usage: WEBHOOK_SECRET=whsec_...[,whsec_...] receiver ADDRESS FILE [TOLERANCE]");
+    }
+    let Ok(secrets) = std::env::var("WEBHOOK_SECRET") else {
+        fail("WEBHOOK_SECRET is not set");
+    };
+    let mut keys = Vec::new();
+    for secret in secrets.split(',') {
+        if secret.trim() != secret {
+            fail("WEBHOOK_SECRET has a space or an end of line before or after a secret; take it away");
+        }
+        match Key::from_secret(secret.as_bytes()) {
+            Some(k) => keys.push(k),
+            None => fail("WEBHOOK_SECRET holds something that is not `whsec_` and 16 to 64 bytes in base64"),
+        }
+    }
+    let tolerance = match words.get(3).map_or(Ok(300), |t| t.parse::<u64>()) {
+        Ok(t) => t,
+        Err(_) => fail("TOLERANCE is not a number of seconds"),
+    };
+    let hooks = match Verifier::new(keys, tolerance, MOST_BODY) {
+        Ok(h) => Arc::new(h),
+        Err(_) => fail("there are more than 4 secrets, or TOLERANCE is more than 3600"),
+    };
+    let listener = match TcpListener::bind(words[1].as_str()) {
+        Ok(l) => l,
+        Err(e) => fail(&format!("{}: {e}", words[1])),
+    };
+    let inbox = match open(&words[2]) {
+        Ok(i) => Arc::new(Mutex::new(i)),
+        Err(e) => fail(&format!("{}: {e}", words[2])),
+    };
+    println!("listening on {}", words[1]);
+    let open = Arc::new(AtomicUsize::new(0));
+    loop {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        if open.load(Ordering::SeqCst) >= MOST_CONNECTIONS {
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+            let _ = stream.write_all(b"HTTP/1.1 503 x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            continue;
+        }
+        open.fetch_add(1, Ordering::SeqCst);
+        let (hooks, inbox, mine) = (hooks.clone(), inbox.clone(), open.clone());
+        let started = thread::Builder::new().stack_size(262144).spawn(move || {
+            serve(stream, &hooks, &inbox);
+            mine.fetch_sub(1, Ordering::SeqCst);
+        });
+        if started.is_err() {
+            open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}

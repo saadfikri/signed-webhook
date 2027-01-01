@@ -1,0 +1,51 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_exact_clones
+from Rattle.signed_webhook.specs use Id, Octets, Time, Verified, svix, webhook
+from Rattle.signed_webhook.specs.Examples use example_body, example_id, example_key, example_signature, example_stamp, svix-verified
+from Rattle.witness.crate.needs use message_is_signed-returns-goal, read_key_signs-returns-goal, request_is_accepted-returns-goal, secret_is_read-returns-goal, svix_request_is_accepted-returns-goal
+from RattleGenerated.Prelude use Some, inl, inr
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_exact_clones)
+
+octets : Octets example_key
+octets = (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega,
+  (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))))))))))))
+
+pub secret_is_read-returns {𝓁} : secret_is_read-returns-goal {𝓁}
+secret_is_read-returns known =
+    grind only (known.from_secret.ensures.all example_key octets omega omega refl, known.is_some.ensures.value)
+
+pub message_is_signed-returns {𝓁} : message_is_signed-returns-goal {𝓁}
+message_is_signed-returns known _ =
+    let id : Id example_id = (omega, omega, refl) in
+    let time : Time example_stamp 1731705121 = (omega, omega, refl, refl, omega) in
+    grind only (known.sign.ensures.all 1731705121 id time, known.is_some.ensures.value)
+
+pub request_is_accepted-returns {𝓁} : request_is_accepted-returns-goal {𝓁}
+request_is_accepted-returns known keys tolerance largest headers body =
+    let good : Verified webhook known.args.hooks.now.keys known.args.hooks.now.tolerance known.args.hooks.now.largest
+        known.args.headers.now known.args.body.now 1731705421 example_id 1731705121 =
+      rw (keys, tolerance, largest, headers, body) svix-verified in
+    grind only (known.verify.ensures.all example_id 1731705121 good, known.is_ok.ensures.value)
+
+pub svix_request_is_accepted-returns {𝓁} : svix_request_is_accepted-returns-goal {𝓁}
+svix_request_is_accepted-returns known keys tolerance largest headers body =
+    let good : Verified svix known.args.hooks.now.keys known.args.hooks.now.tolerance known.args.hooks.now.largest
+        known.args.headers.now known.args.body.now 1731705421 example_id 1731705121 =
+      rw (keys, tolerance, largest, headers, body) svix-verified in
+    grind only (known.verify_svix.ensures.all example_id 1731705121 good, known.is_ok.ensures.value)
+
+pub read_key_signs-returns {𝓁} : read_key_signs-returns-goal {𝓁}
+read_key_signs-returns known s is =
+    elim known.match-from_secret.branch [
+      | inl way ↦
+        let key = way.in-Some.field-0 in
+        let read = known.from_secret.ensures.only key way.in-Some.is in
+        let signed = way.sign.ensures.only s (sym way.value-is ∙ is) in
+        (key.bytes, read.0, read.1, read.2, signed.0, signed.1, signed.2)
+      | inr way ↦ grind only (way.value-is, is)
+    ]

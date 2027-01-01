@@ -1,0 +1,10 @@
+{
+  "name": "receiver",
+  "version": "0.1.0",
+  "crates": {
+    "receiver": {"path": ".", "deps": ["std", "signed_webhook"]}
+  },
+  "packages": {
+    "signed-webhook": {"version": "0.1.0", "path": ".."}
+  }
+}

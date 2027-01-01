@@ -1,0 +1,174 @@
+#![targets("x86_64-linux")]
+
+//! One good example for each public function that can refuse, so that a version which refuses everything would not pass,
+//! and a caller for each thing that an answer promises, so that a contract which says less would not pass.
+//! The proofs here read the contracts of `signed-webhook`, not its code. The example is Svix's.
+
+ghost { from native.List use length };
+ghost { from RattleGenerated.Prelude use false, true };
+ghost { from std.List use List, [], ◌++◌, ◌∷◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌≤◌ };
+ghost { from Rattle.signed_webhook.specs use Id as Identifier, Time, Verified, base64, message, signature, svix, webhook, whsec };
+ghost { from Rattle.signed_webhook.specs.Examples use example_body, example_id, example_key, example_signature, example_stamp };
+
+use signed_webhook::{Key, Verifier};
+
+/// The published secret is read.
+#[total]
+pub fn secret_is_read() -> bool
+    ensures { result ≡ true }
+{
+    Key::from_secret(b"whsec_plJ3nmyCDGBKInavdOK15jsl").is_some()
+}
+
+/// Bytes of a good size are a key.
+#[total]
+pub fn bytes_are_a_key(bytes: Vec<u8>) -> bool
+    ensures { bytes ≡ example_key → result ≡ true }
+{
+    Key::from_bytes(bytes).is_some()
+}
+
+/// One key and five minutes make a verifier.
+#[total]
+pub fn verifier_is_made(key: Key) -> bool
+    ensures { result ≡ true }
+{
+    Verifier::new(vec![key], 300, 1048576).is_ok()
+}
+
+/// The published message is signed as it was published.
+#[total]
+pub fn message_is_signed(key: &Key) -> bool
+    ensures { key.now.bytes ≡ example_key → result ≡ true }
+{
+    key.sign(b"msg_loFOjxBNrRLzqYUf", b"1731705121", b"{\"event_type\":\"ping\",\"data\":{\"success\":true}}").is_some()
+}
+
+/// The published request is accepted five minutes later.
+#[total]
+pub fn request_is_accepted(hooks: &Verifier, headers: &[(String, String)], body: &[u8]) -> bool
+    ensures {
+        hooks.now.keys ≡ [ record { bytes = example_key } ] → hooks.now.tolerance ≡ 300 → hooks.now.largest ≡ 1048576
+        → headers.now ≡ [ (webhook.0, example_id), (webhook.1, example_stamp), (webhook.2, example_signature) ]
+        → body.now ≡ example_body → result ≡ true
+    }
+{
+    hooks.verify(headers, body, 1731705421).is_ok()
+}
+
+/// The same request with the headers' other names.
+#[total]
+pub fn svix_request_is_accepted(hooks: &Verifier, headers: &[(String, String)], body: &[u8]) -> bool
+    ensures {
+        hooks.now.keys ≡ [ record { bytes = example_key } ] → hooks.now.tolerance ≡ 300 → hooks.now.largest ≡ 1048576
+        → headers.now ≡ [ (svix.0, example_id), (svix.1, example_stamp), (svix.2, example_signature) ]
+        → body.now ≡ example_body → result ≡ true
+    }
+{
+    hooks.verify_svix(headers, body, 1731705421).is_ok()
+}
+
+/// A key that was read is the one that the secret writes, and what it signs is the signature of this message.
+#[total]
+pub fn read_key_signs(secret: &[u8], id: &[u8], stamp: &[u8], body: &[u8]) -> Option<Vec<u8>>
+    ensures {
+        (s : List ℕ) → result ≡ Some s
+        → (k : List ℕ) × (secret.now ≡ whsec ++ base64 k) × (16 ≤ length k) × (length k ≤ 64)
+            × (s ≡ signature k (message id.now stamp.now body.now)) × Identifier id.now × ((n : ℕ) × Time stamp.now n)
+    }
+{
+    match Key::from_secret(secret) {
+        Some(key) => key.sign(id, stamp, body),
+        None => None,
+    }
+}
+
+/// A key made of bytes is these bytes.
+#[total]
+pub fn made_key_signs(bytes: Vec<u8>, id: &[u8], stamp: &[u8], body: &[u8]) -> Option<Vec<u8>>
+    ensures {
+        (s : List ℕ) → result ≡ Some s
+        → (16 ≤ length bytes) × (length bytes ≤ 64) × (s ≡ signature bytes (message id.now stamp.now body.now))
+    }
+{
+    match Key::from_bytes(bytes) {
+        Some(key) => key.sign(id, stamp, body),
+        None => None,
+    }
+}
+
+/// A verifier that was made checks with the keys and the limits that it was given, and these are within the bounds.
+#[total]
+pub fn made_verifier_checks(
+    keys: Vec<Key>, tolerance: u64, largest: usize, headers: &[(String, String)], body: &[u8], now: u64,
+) -> bool
+    ensures {
+        result ≡ true
+        → (id : List ℕ) × (sent : ℕ) × Verified webhook keys tolerance largest headers.now body.now now id sent
+            × (1 ≤ length keys) × (length keys ≤ 4) × (tolerance ≤ 3600)
+    }
+{
+    match Verifier::new(keys, tolerance, largest) {
+        Ok(hooks) => hooks.verify(headers, body, now).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// What is accepted is genuine, and the event holds its identifier and its time.
+#[total]
+pub fn accepted_is_genuine(hooks: &Verifier, headers: &[(String, String)], body: &[u8], now: u64) -> (u64, Option<Vec<u8>>)
+    ensures {
+        (id : List ℕ) → result.1 ≡ Some id
+        → Verified webhook hooks.now.keys hooks.now.tolerance hooks.now.largest headers.now body.now now id result.0
+    }
+{
+    match hooks.verify(headers, body, now) {
+        Ok(event) => (event.sent(), Some(event.id().to_vec())),
+        Err(_) => (0, None),
+    }
+}
+
+/// The body of the event is the one that came.
+#[total]
+pub fn body_is_the_one_that_came(hooks: &Verifier, headers: &[(String, String)], body: &[u8], now: u64) -> Vec<u8>
+    ensures { result ≡ body.now }
+{
+    match hooks.verify(headers, body, now) {
+        Ok(event) => event.body().to_vec(),
+        Err(_) => body.to_vec(),
+    }
+}
+
+/// What is accepted is genuine, and the event holds its identifier and its time. The same for Svix.
+#[total]
+pub fn svix_accepted_is_genuine(hooks: &Verifier, headers: &[(String, String)], body: &[u8], now: u64) -> (u64, Option<Vec<u8>>)
+    ensures {
+        (id : List ℕ) → result.1 ≡ Some id
+        → Verified svix hooks.now.keys hooks.now.tolerance hooks.now.largest headers.now body.now now id result.0
+    }
+{
+    match hooks.verify_svix(headers, body, now) {
+        Ok(event) => (event.sent(), Some(event.id().to_vec())),
+        Err(_) => (0, None),
+    }
+}
+
+/// The body of the event is the one that came. The same for Svix.
+#[total]
+pub fn svix_body_is_the_one_that_came(hooks: &Verifier, headers: &[(String, String)], body: &[u8], now: u64) -> Vec<u8>
+    ensures { result ≡ body.now }
+{
+    match hooks.verify_svix(headers, body, now) {
+        Ok(event) => event.body().to_vec(),
+        Err(_) => body.to_vec(),
+    }
+}
+
+/// Without headers, nothing is.
+#[total]
+pub fn nothing_is_refused(hooks: &Verifier, body: &[u8], now: u64) -> bool
+    ensures { result ≡ false }
+{
+    hooks.verify(&[], body, now).is_ok()
+}

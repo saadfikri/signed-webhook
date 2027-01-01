@@ -1,0 +1,133 @@
+-- The hasher has read the identifier, a full stop, the time, a full stop and the body, and never more than it can count.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Sign {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.signed_webhook.specs use base64, message
+from Rattle.signed_webhook_hmac.specs use hmac
+from Rattle.signed_webhook_hmac.specs.Sizes use holds-sizes
+use Rattle.signed_webhook.crate.needs {𝓁} as needs
+from RattleGenerated.Prelude use inl, inr
+from native.List use length, length-append
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+joined : (id stamp body : List ℕ)
+    → (((([] ++ id) ++ [ 46 ]) ++ stamp) ++ [ 46 ]) ++ body ≡ message id stamp body
+joined id stamp body = grind (append_assoc)
+
+-- The five texts that the hasher reads, one more each time.
+abbrev pub Read1 : List ℕ → List ℕ
+Read1 id = [] ++ id
+
+abbrev pub Read2 : List ℕ → List ℕ
+Read2 id = Read1 id ++ [ 46 ]
+
+abbrev pub Read3 : List ℕ → List ℕ → List ℕ
+Read3 id stamp = Read2 id ++ stamp
+
+abbrev pub Read4 : List ℕ → List ℕ → List ℕ
+Read4 id stamp = Read3 id stamp ++ [ 46 ]
+
+length2 : (id : List ℕ) → length (Read2 id) ≡ length id + 1
+length2 id = length-append id [ 46 ]
+
+length3 : (id stamp : List ℕ) → length (Read3 id stamp) ≡ length id + 1 + length stamp
+length3 id stamp = omega (length-append (Read2 id) stamp, length2 id)
+
+length4 : (id stamp : List ℕ) → length (Read4 id stamp) ≡ length id + length stamp + 2
+length4 id stamp = omega (length-append (Read3 id stamp) [ 46 ], length3 id stamp)
+
+length5 : (id stamp body : List ℕ) → length (Read4 id stamp ++ body) ≡ length id + length stamp + length body + 2
+length5 id stamp body = omega (length-append (Read4 id stamp) body, length4 id stamp)
+
+pub sign-update-allowed : needs.sign-update-allowed-goal
+sign-update-allowed known bad =
+    let sizes = holds-sizes known.args.key.now [] known.new-mac.ensures.value in
+    absurd (elim bad [
+      | inl full ↦ omega (full, sizes.0)
+      | inr long ↦ omega (long, sizes.1, known.ranges.id-length, known.wide_words.address_space)
+    ])
+
+pub sign-update-2-allowed : needs.sign-update-2-allowed-goal
+sign-update-2-allowed known bad =
+    let key = known.args.key.now in
+    let id = known.args.id.now in
+    let sizes = holds-sizes key (Read1 id) (known.update.ensures.value key [] known.new-mac.ensures.value) in
+    absurd (elim bad [
+      | inl full ↦ omega (full, sizes.0)
+      | inr long ↦ omega (long, sizes.1, known.ranges.id-length, known.wide_words.address_space)
+    ])
+
+pub sign-update-3-allowed : needs.sign-update-3-allowed-goal
+sign-update-3-allowed known bad =
+    let key = known.args.key.now in
+    let id = known.args.id.now in
+    let h1 = known.update.ensures.value key [] known.new-mac.ensures.value in
+    let h2 = known.update-2.ensures.value key (Read1 id) h1 in
+    let sizes = holds-sizes key (Read2 id) h2 in
+    absurd (elim bad [
+      | inl full ↦ omega (full, sizes.0)
+      | inr long ↦ omega (long, sizes.1, length2 id, known.ranges.id-length, known.ranges.stamp-length, known.wide_words.address_space)
+    ])
+
+pub sign-update-4-allowed : needs.sign-update-4-allowed-goal
+sign-update-4-allowed known bad =
+    let key = known.args.key.now in
+    let id = known.args.id.now in
+    let stamp = known.args.stamp.now in
+    let h1 = known.update.ensures.value key [] known.new-mac.ensures.value in
+    let h2 = known.update-2.ensures.value key (Read1 id) h1 in
+    let h3 = known.update-3.ensures.value key (Read2 id) h2 in
+    let sizes = holds-sizes key (Read3 id stamp) h3 in
+    absurd (elim bad [
+      | inl full ↦ omega (full, sizes.0)
+      | inr long ↦ omega (long, sizes.1, length3 id stamp, known.ranges.id-length, known.ranges.stamp-length, known.wide_words.address_space)
+    ])
+
+pub sign-update-5-allowed : needs.sign-update-5-allowed-goal
+sign-update-5-allowed known bad =
+    let key = known.args.key.now in
+    let id = known.args.id.now in
+    let stamp = known.args.stamp.now in
+    let h1 = known.update.ensures.value key [] known.new-mac.ensures.value in
+    let h2 = known.update-2.ensures.value key (Read1 id) h1 in
+    let h3 = known.update-3.ensures.value key (Read2 id) h2 in
+    let h4 = known.update-4.ensures.value key (Read3 id stamp) h3 in
+    let sizes = holds-sizes key (Read4 id stamp) h4 in
+    absurd (elim bad [
+      | inl full ↦ omega (full, sizes.0)
+      | inr long ↦ omega (long, sizes.1, length4 id stamp, known.ranges.id-length, known.ranges.stamp-length,
+          known.ranges.body-length, known.wide_words.address_space)
+    ])
+
+pub sign-finish-allowed : needs.sign-finish-allowed-goal
+sign-finish-allowed known long =
+    let key = known.args.key.now in
+    let id = known.args.id.now in
+    let stamp = known.args.stamp.now in
+    let body = known.args.body.now in
+    let h1 = known.update.ensures.value key [] known.new-mac.ensures.value in
+    let h2 = known.update-2.ensures.value key (Read1 id) h1 in
+    let h3 = known.update-3.ensures.value key (Read2 id) h2 in
+    let h4 = known.update-4.ensures.value key (Read3 id stamp) h3 in
+    let h5 = known.update-5.ensures.value key (Read4 id stamp) h4 in
+    let sizes = holds-sizes key (Read4 id stamp ++ body) h5 in
+    absurd (omega (long, sizes.1, length5 id stamp body, known.ranges.id-length, known.ranges.stamp-length,
+      known.ranges.body-length, known.wide_words.address_space))
+
+pub sign-returns : needs.sign-returns-goal
+sign-returns known =
+    let key = known.args.key.now in
+    let id = known.args.id.now in
+    let stamp = known.args.stamp.now in
+    let body = known.args.body.now in
+    let h1 = known.update.ensures.value key [] known.new-mac.ensures.value in
+    let h2 = known.update-2.ensures.value key (Read1 id) h1 in
+    let h3 = known.update-3.ensures.value key (Read2 id) h2 in
+    let h4 = known.update-4.ensures.value key (Read3 id stamp) h3 in
+    let h5 = known.update-5.ensures.value key (Read4 id stamp) h4 in
+    known.written.ensures.value
+    ∙ ap (λ tag. 118 ∷ 49 ∷ 44 ∷ base64 tag)
+        (known.finish.ensures.value key (Read4 id stamp ++ body) h5 ∙ ap (λ text. hmac key text) (joined id stamp body))

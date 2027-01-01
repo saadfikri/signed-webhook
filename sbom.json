@@ -1,0 +1,86 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "library",
+      "bom-ref": "signed-webhook",
+      "name": "signed-webhook",
+      "version": "0.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "rattle-stack-crypto-sha256",
+      "name": "rattle-stack-crypto-sha256",
+      "version": "commit 1a4ce60ad2e0259ff7cadb00b306e56b8c7382b6",
+      "description": "Copied with its proofs into sha256/, changed as README.md says",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rattle-foundation/rattle/tree/1a4ce60ad2e0259ff7cadb00b306e56b8c7382b6/stack/crypto"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "rattle-stack-crypto-hmac",
+      "name": "rattle-stack-crypto-hmac",
+      "version": "commit 1a4ce60ad2e0259ff7cadb00b306e56b8c7382b6",
+      "description": "Copied with its proofs into hmac/, changed as README.md says",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rattle-foundation/rattle/tree/1a4ce60ad2e0259ff7cadb00b306e56b8c7382b6/stack/crypto"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "rattle-std",
+      "name": "rattle-std",
+      "version": "0.1.0-preview.4",
+      "description": "The standard library of the compiler, built into each program",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "signed-webhook",
+      "dependsOn": [
+        "rattle-stack-crypto-sha256",
+        "rattle-stack-crypto-hmac",
+        "rattle-std"
+      ]
+    }
+  ]
+}

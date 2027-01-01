@@ -1,0 +1,65 @@
+-- The statements computed on published examples, and a request that meets all of `Verified`, so that it asks for nothing
+-- impossible. AnTT checks each by computing both sides.
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use inl
+from Rattle.signed_webhook.specs use Verified, base64, message, signature, webhook
+from native.List use replicate
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ◌≡◌
+
+-- RFC 4648, section 10: "", "f", "fo", "foo", "foob", "fooba", "foobar".
+pub rfc4648-0 : base64 [] ≡ []
+rfc4648-0 = refl
+
+pub rfc4648-1 : base64 [ 102 ] ≡ [ 90, 103, 61, 61 ]
+rfc4648-1 = refl
+
+pub rfc4648-2 : base64 [ 102, 111 ] ≡ [ 90, 109, 56, 61 ]
+rfc4648-2 = refl
+
+pub rfc4648-3 : base64 [ 102, 111, 111 ] ≡ [ 90, 109, 57, 118 ]
+rfc4648-3 = refl
+
+pub rfc4648-4 : base64 [ 102, 111, 111, 98 ] ≡ [ 90, 109, 57, 118, 89, 103, 61, 61 ]
+rfc4648-4 = refl
+
+pub rfc4648-5 : base64 [ 102, 111, 111, 98, 97 ] ≡ [ 90, 109, 57, 118, 89, 109, 69, 61 ]
+rfc4648-5 = refl
+
+pub rfc4648-6 : base64 [ 102, 111, 111, 98, 97, 114 ] ≡ [ 90, 109, 57, 118, 89, 109, 70, 121 ]
+rfc4648-6 = refl
+
+-- The bytes whose base64 is the whole alphabet of RFC 4648, table 1, in its order.
+pub alphabet : base64 [ 0, 16, 131, 16, 81, 135, 32, 146, 139, 48, 211, 143, 65, 20, 147, 81, 85, 151, 97, 150, 155, 113, 215, 159, 130, 24, 163, 146, 89, 167, 162, 154, 171, 178, 219, 175, 195, 28, 179, 211, 93, 183, 227, 158, 187, 243, 223, 191 ] ≡ [ 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 43, 47 ]
+alphabet = refl
+
+-- The example of Svix, "Verifying Webhooks Manually": the key, the identifier, the time, the body and the signature.
+abbrev pub example_key : List ℕ
+example_key = [ 166, 82, 119, 158, 108, 130, 12, 96, 74, 34, 118, 175, 116, 226, 181, 230, 59, 37 ]
+
+abbrev pub example_id : List ℕ
+example_id = [ 109, 115, 103, 95, 108, 111, 70, 79, 106, 120, 66, 78, 114, 82, 76, 122, 113, 89, 85, 102 ]
+
+abbrev pub example_stamp : List ℕ
+example_stamp = [ 49, 55, 51, 49, 55, 48, 53, 49, 50, 49 ]
+
+abbrev pub example_body : List ℕ
+example_body = [ 123, 34, 101, 118, 101, 110, 116, 95, 116, 121, 112, 101, 34, 58, 34, 112, 105, 110, 103, 34, 44, 34, 100, 97, 116, 97, 34, 58, 123, 34, 115, 117, 99, 99, 101, 115, 115, 34, 58, 116, 114, 117, 101, 125, 125 ]
+
+abbrev pub example_signature : List ℕ
+example_signature = [ 118, 49, 44, 114, 65, 118, 102, 87, 51, 100, 74, 47, 88, 47, 113, 120, 104, 115, 97, 88, 80, 79, 121, 121, 67, 71, 109, 82, 75, 115, 97, 75, 87, 99, 115, 78, 99, 99, 75, 88, 108, 73, 107, 116, 68, 48, 61 ]
+
+pub svix-signature : signature example_key (message example_id example_stamp example_body) ≡ example_signature
+unfolding replicate
+svix-signature = refl
+
+-- This request is genuine 300 seconds after it was signed, with a tolerance of 300.
+pub svix-verified :
+  Verified webhook [ record { bytes = example_key } ] 300 1048576
+    [ (webhook.0, example_id), (webhook.1, example_stamp), (webhook.2, example_signature) ]
+    example_body 1731705421 example_id 1731705121
+unfolding replicate
+svix-verified =
+  (example_stamp, example_signature, refl, refl, refl,
+    ((omega, omega, refl), (omega, omega, refl, refl, omega), omega, omega, omega, omega, inl (inl (sym svix-signature))))

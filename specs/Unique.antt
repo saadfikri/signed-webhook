@@ -1,0 +1,31 @@
+-- Two genuine texts are the same only if the identifier, the time and the body are: the signed text can be cut in one way.
+
+from Prim.Native.Nat use ℕ
+from Rattle.signed_webhook.specs use digits, message, no_dot
+from RattleGenerated.Prelude use cond, eqb, leb, ◌&&◌
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+-- A text with no full stop, up to the first full stop.
+pub cut : (a b : List ℕ) {x y : List ℕ} → no_dot a ≡ true → no_dot b ≡ true → a ++ (46 ∷ x) ≡ b ++ (46 ∷ y)
+    → (a ≡ b) × (x ≡ y)
+cut [] [] _ _ same = (refl, grind only (same))
+cut [] (b ∷ bb) _ free same = absurd (grind only (free, same))
+cut (a ∷ aa) [] free _ same = absurd (grind only (free, same))
+cut (a ∷ aa) (b ∷ bb) free-a free-b same =
+    let rest = cut aa bb (grind only (free-a)) (grind only (free-b)) (grind only (same)) in
+    (grind only (same, rest.0), rest.1)
+
+-- Digits hold no full stop.
+pub digits-no_dot : (text : List ℕ) → digits text ≡ true → no_dot text ≡ true
+digits-no_dot [] _ = refl
+digits-no_dot (x ∷ xs) all = grind (digits-no_dot xs)
+
+pub message-unique : (id stamp body id' stamp' body' : List ℕ)
+    → no_dot id ≡ true → no_dot id' ≡ true → digits stamp ≡ true → digits stamp' ≡ true
+    → message id stamp body ≡ message id' stamp' body' → (id ≡ id') × (stamp ≡ stamp') × (body ≡ body')
+message-unique id stamp body id' stamp' body' free free' all all' same =
+    let first = cut id id' free free' same in
+    let second = cut stamp stamp' (digits-no_dot stamp all) (digits-no_dot stamp' all') first.1 in
+    (first.0, second.0, second.1)

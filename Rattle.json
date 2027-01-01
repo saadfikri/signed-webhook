@@ -1,0 +1,10 @@
+{
+  "name": "signed-webhook",
+  "version": "0.1.0",
+  "crates": {
+    "signed_webhook": {"path": ".", "deps": ["std", "signed_webhook_hmac"]},
+    "signed_webhook_hmac": {"path": "hmac", "deps": ["std", "signed_webhook_sha256"]},
+    "signed_webhook_sha256": {"path": "sha256", "deps": ["std"]},
+    "signed_webhook_example": {"path": "example", "deps": ["std", "signed_webhook"]}
+  }
+}

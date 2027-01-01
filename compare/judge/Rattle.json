@@ -1,0 +1,10 @@
+{
+  "name": "judge",
+  "version": "0.1.0",
+  "crates": {
+    "judge": {"path": ".", "deps": ["std", "signed_webhook"]}
+  },
+  "packages": {
+    "signed-webhook": {"version": "0.1.0", "path": "../.."}
+  }
+}

@@ -1,0 +1,90 @@
+//! The vectors of the standards, and the sizes around a block of 64 bytes.
+
+use signed_webhook_hmac::{hmac_sha256, HmacSha256};
+use signed_webhook_sha256::{sha256, Sha256};
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for byte in bytes {
+        out.push_str(&format!("{:02x}", byte));
+    }
+    out
+}
+
+/// NIST's examples for the SHA-256 of FIPS 180-4: one block, no byte, two blocks, 896 bits, and a million times `a`.
+#[test]
+fn fips_180() {
+    assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert_eq!(hex(&sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    assert_eq!(hex(&sha256(b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")), "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
+    assert_eq!(hex(&sha256(&vec![b'a'; 1000000])), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+}
+
+/// RFC 4231, section 4. The RFC gives 16 bytes of the tag of case 5.
+#[test]
+fn rfc_4231() {
+    let counted: Vec<u8> = (1..26).collect();
+    assert_eq!(hex(&hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    assert_eq!(hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    assert_eq!(hex(&hmac_sha256(&[0xaa; 20], &[0xdd; 50])), "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe");
+    assert_eq!(hex(&hmac_sha256(&counted, &[0xcd; 50])), "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b");
+    assert_eq!(hex(&hmac_sha256(&[0x0c; 20], b"Test With Truncation")[..16]), "a3b6167473100ee06e0c796c2955552b");
+    assert_eq!(hex(&hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    assert_eq!(hex(&hmac_sha256(&[0xaa; 131], b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.")), "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2");
+}
+
+/// The example that GitHub's documentation gives to test a webhook's `X-Hub-Signature-256`.
+#[test]
+fn github() {
+    assert_eq!(hex(&hmac_sha256(b"It's a Secret to Everybody", b"Hello, World!")), "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17");
+}
+
+/// Messages of the letter `a` whose padding ends or starts a block. The digests are those of Python's hashlib.
+#[test]
+fn around_a_block() {
+    for (size, digest) in [
+        (55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"),
+        (56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"),
+        (63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"),
+        (64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"),
+        (65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"),
+        (119, "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"),
+        (120, "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"),
+        (128, "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e"),
+    ] {
+        assert_eq!(hex(&sha256(&vec![b'a'; size])), digest);
+    }
+}
+
+/// Keys of the letter `k`: none, one byte, and one byte around a block. The tags are those of Python's hmac.
+#[test]
+fn size_of_the_key() {
+    for (size, tag) in [
+        (0, "fdd6c129afa93848768fe47e620d00ebb344509aba66f5853cab748b3251973f"),
+        (1, "f00806284a65206bab0aa9a69b6e1509f2f39f033328a09d720f85ee2212e791"),
+        (63, "8afefdbd7fac56e34a3a6e6012a96f920cbbf1db9cbc7319a0bd911e955fb73a"),
+        (64, "ea089ecdfffa98e42a6cfbb50221d21c746c95e8c1af5eef10c0854cb0984f4f"),
+        (65, "99daed6146cf0956a01437f07b2d1f886a4f1d1ef7d63100432b83af52a702a4"),
+    ] {
+        assert_eq!(hex(&hmac_sha256(&vec![b'k'; size], b"a message")), tag);
+    }
+}
+
+/// A message cut in two at each place gives the digest and the tag of the whole.
+#[test]
+fn in_two_pieces() {
+    let message: Vec<u8> = (0..200).collect();
+    let digest = sha256(&message);
+    let tag = hmac_sha256(b"key", &message);
+    for cut in 0..message.len() + 1 {
+        let mut hash = Sha256::new();
+        hash.update(&message[..cut]);
+        hash.update(&message[cut..]);
+        assert_eq!(hash.finish(), digest);
+        let mut mac = HmacSha256::new(b"key");
+        mac.update(&message[..cut]);
+        mac.update(&message[cut..]);
+        assert_eq!(mac.finish(), tag);
+    }
+}

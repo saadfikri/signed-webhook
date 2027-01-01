@@ -1,0 +1,3 @@
+[package]
+license = "Apache-2.0"
+description = "Checks the signature of a webhook (Standard Webhooks, v1), with a proof of what it accepts"

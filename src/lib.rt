@@ -1,0 +1,597 @@
+// Copyright 2026 Saad Fikri
+// SPDX-License-Identifier: Apache-2.0
+
+#![targets("x86_64-linux")]
+
+//! Checks the signature of a webhook as Standard Webhooks writes it: `v1`, an HMAC-SHA-256 over the identifier, the time
+//! and the body. It reads no clock, no file and no network. `specs/Lib.antt` says what a genuine message is, and the
+//! proof is about that text.
+
+ghost { from RattleGenerated.Prelude use true };
+ghost { from native.List use length };
+ghost { from std.List use List, [], ◌++◌, ◌∷◌ };
+ghost { from Rattle.signed_webhook.types use Answer, Event, Found, Key, Reason, Setting, Verifier };
+
+use signed_webhook_hmac::HmacSha256;
+
+/// The largest time that is read, in seconds since 1970: 12 digits.
+const LAST: u64 = 999_999_999_999;
+
+/// Why a message is refused. It holds nothing of the message and nothing of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// The identifier, the time or the signatures are not there.
+    MissingHeader,
+    /// One of them is there twice or more.
+    RepeatedHeader,
+    /// The identifier is empty, has more than 256 bytes, or holds a full stop.
+    BadId,
+    /// The time is not 1 to 20 digits that write a number of at most 12 digits.
+    BadTime,
+    /// The message was signed longer ago than the tolerance.
+    TooOld,
+    /// The message was signed for a time further ahead than the tolerance.
+    TooNew,
+    /// The signatures have more than 4096 bytes, or the body more than the limit.
+    TooLarge,
+    /// No signature is that of the message under one of the keys.
+    BadSignature,
+}
+
+/// What `check` says of a message.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// The message is genuine, and was signed at this time.
+    Accepted(u64),
+    Refused(Reason),
+}
+
+/// The letter of base64 for six bits. No branch: the letters that it writes are those of the good signature.
+#[total]
+fn letter(n: u8) -> u8
+    requires { n < 64 }
+    ensures { result ≡ specs.letter n }
+{
+    n + 65 + (n > 25) as u8 * 6 - (n > 51) as u8 * 75 - (n > 61) as u8 * 15 + (n > 62) as u8 * 3
+}
+
+/// The bytes in base64, with `=` at the end.
+#[total]
+fn base64(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.base64 bytes.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    let mut rest = bytes;
+    while rest.len() >= 3 {
+        let a = rest[0];
+        let b = rest[1];
+        let c = rest[2];
+        out.push(letter(a / 4));
+        out.push(letter(a % 4 * 16 + b / 16));
+        out.push(letter(b % 16 * 4 + c / 64));
+        out.push(letter(c % 64));
+        rest = &rest[3..];
+    }
+    if rest.len() == 2 {
+        let a = rest[0];
+        let b = rest[1];
+        out.push(letter(a / 4));
+        out.push(letter(a % 4 * 16 + b / 16));
+        out.push(letter(b % 16 * 4));
+        out.push(61);
+        return out;
+    }
+    if rest.len() == 1 {
+        let a = rest[0];
+        out.push(letter(a / 4));
+        out.push(letter(a % 4 * 16));
+        out.push(61);
+        out.push(61);
+        return out;
+    }
+    out
+}
+
+/// The seconds that the bytes write in decimal, with digits only.
+#[total]
+fn seconds(text: &[u8]) -> Option<u64>
+    ensures read { (n : ℕ) → result ≡ Some n → specs.Time text.now n }
+    ensures all { (n : ℕ) → specs.Time text.now n → result ≡ Some n }
+{
+    if text.is_empty() || text.len() > 20 {
+        return None;
+    }
+    let mut n = 0u64;
+    for &b in text {
+        if b < 48 || b > 57 {
+            return None;
+        }
+        n = n * 10 + (b - 48) as u64;
+        if n > LAST {
+            return None;
+        }
+    }
+    Some(n)
+}
+
+/// Whether the identifier is one that the signed text can hold.
+#[total]
+fn good_id(id: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.Id id.now }
+    ensures all { specs.Id id.now → result ≡ true }
+{
+    if id.is_empty() || id.len() > 256 {
+        return false;
+    }
+    for &b in id {
+        if b == 46 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The pieces of the header between its spaces.
+#[total]
+fn pieces(header: &[u8]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.split [] header.now }
+{
+    let mut all: Vec<Vec<u8>> = Vec::new();
+    let mut piece: Vec<u8> = Vec::new();
+    for &b in header {
+        if b == 32 {
+            all.push(piece);
+            piece = Vec::new();
+        } else {
+            piece.push(b);
+        }
+    }
+    all.push(piece);
+    all
+}
+
+/// Whether the bytes are the same. It reads all of them when the lengths are the same, and no branch depends on what
+/// they are. After `eq` of stack/crypto/aead/src/ct.rt (Apache-2.0). No proof speaks of its time.
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures yes { result ≡ true → a.now ≡ b.now }
+    ensures all { a.now ≡ b.now → result ≡ true }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    let mut i = 0;
+    while i < a.len() {
+        diff |= a[i] ^ b[i];
+        i += 1;
+    }
+    core::hint::black_box(diff) == 0
+}
+
+/// A tag as the header writes it: `v1,` and the tag in base64.
+#[total]
+fn written(tag: &[u8]) -> Vec<u8>
+    ensures { result ≡ 118 ∷ 49 ∷ 44 ∷ specs.base64 tag.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.push(118);
+    out.push(49);
+    out.push(44);
+    out.extend_from_slice(&base64(tag));
+    out
+}
+
+/// The signature of a message under a key: `v1,` and the HMAC in base64.
+#[total]
+fn sign(key: &[u8], id: &[u8], stamp: &[u8], body: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.signature key.now (specs.message id.now stamp.now body.now) }
+{
+    let mut mac = HmacSha256::new(key);
+    mac.update(id);
+    mac.update(&[46]);
+    mac.update(stamp);
+    mac.update(&[46]);
+    mac.update(body);
+    written(&mac.finish())
+}
+
+/// Whether one of the pieces is `expected`. It looks at all of them.
+#[total]
+fn one_of(pieces: &Vec<Vec<u8>>, expected: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.OneOf pieces.now expected.now }
+    ensures all { specs.OneOf pieces.now expected.now → result ≡ true }
+{
+    let mut found = false;
+    for piece in pieces {
+        if same(piece, expected) {
+            found = true;
+        }
+    }
+    found
+}
+
+/// Whether one of the keys made one of the pieces. It tries all the keys.
+#[total]
+fn one_key(keys: &Vec<Key>, pieces: &Vec<Vec<u8>>, id: &[u8], stamp: &[u8], body: &[u8]) -> bool
+    ensures yes { result ≡ true → specs.OneKey keys.now pieces.now (specs.message id.now stamp.now body.now) }
+    ensures all { specs.OneKey keys.now pieces.now (specs.message id.now stamp.now body.now) → result ≡ true }
+{
+    let mut found = false;
+    for key in keys {
+        let expected = sign(&key.bytes, id, stamp, body);
+        if one_of(pieces, &expected) {
+            found = true;
+        }
+    }
+    found
+}
+
+/// Checks one message. `now` is the caller's clock in seconds since 1970, and `largest` the most bytes of a body.
+#[total]
+fn check(
+    keys: &Vec<Key>, tolerance: u64, largest: usize,
+    id: &[u8], stamp: &[u8], signatures: &[u8], body: &[u8], now: u64,
+) -> Answer
+    ensures only {
+        (n : ℕ) → result ≡ Answer.Accepted n
+        → specs.Genuine keys.now tolerance largest id.now stamp.now signatures.now body.now now n
+    }
+    ensures all {
+        (n : ℕ) → specs.Genuine keys.now tolerance largest id.now stamp.now signatures.now body.now now n
+        → result ≡ Answer.Accepted n
+    }
+{
+    if signatures.len() > 4096 || body.len() > largest {
+        return Answer::Refused(Reason::TooLarge);
+    }
+    if !good_id(id) {
+        return Answer::Refused(Reason::BadId);
+    }
+    let sent = match seconds(stamp) {
+        None => return Answer::Refused(Reason::BadTime),
+        Some(n) => n,
+    };
+    if now > sent && now - sent > tolerance {
+        return Answer::Refused(Reason::TooOld);
+    }
+    if sent > now && sent - now > tolerance {
+        return Answer::Refused(Reason::TooNew);
+    }
+    let all = pieces(signatures);
+    if one_key(keys, &all, id, stamp, body) {
+        Answer::Accepted(sent)
+    } else {
+        Answer::Refused(Reason::BadSignature)
+    }
+}
+
+/// Whether the text is `name`, which has no capital letter, whatever the case of its own letters.
+#[total]
+fn is_name(text: &[u8], name: &[u8]) -> bool
+    ensures { result ≡ specs.is_name text.now name.now }
+{
+    let mut a = text;
+    let mut b = name;
+    while !a.is_empty() && !b.is_empty() {
+        if a[0].to_ascii_lowercase() != b[0] {
+            return false;
+        }
+        a = &a[1..];
+        b = &b[1..];
+    }
+    a.is_empty() && b.is_empty()
+}
+
+/// How often a header is there.
+enum Found<'a> {
+    Never,
+    Once(&'a [u8]),
+    Twice,
+}
+
+/// The value of the header `name`, if it is there once.
+#[total]
+fn find<'a>(headers: &'a [(String, String)], name: &[u8]) -> Found<'a>
+    ensures once { (v : List ℕ) → result ≡ Found.Once (record { now = v }) → specs.values name.now headers.now ≡ [ v ] }
+    ensures all { (v : List ℕ) → specs.values name.now headers.now ≡ [ v ] → result ≡ Found.Once (record { now = v }) }
+{
+    let mut found: Option<&'a [u8]> = None;
+    for header in headers {
+        if is_name(header.0.as_bytes(), name) {
+            if found.is_some() {
+                return Found::Twice;
+            }
+            found = Some(header.1.as_bytes());
+        }
+    }
+    match found {
+        None => Found::Never,
+        Some(value) => Found::Once(value),
+    }
+}
+
+/// A secret key: 16 to 64 bytes. It has no `Debug`, so that a log line can't print it. It is not wiped from memory.
+#[derive(Clone, Drop)]
+pub struct Key {
+    bytes: Vec<u8>,
+}
+
+impl Key {
+    /// The key that a secret writes: `whsec_`, and the base64 of 16 to 64 bytes. Anything else gives `None`, also base64
+    /// that has other letters, that lacks an `=` it needs, or that sets bits it does not use.
+    #[total]
+    pub fn from_secret(secret: &[u8]) -> Option<Key>
+        ensures only {
+            (k : Key) → result ≡ Some k
+            → (secret.now ≡ specs.whsec ++ specs.base64 k.bytes) × (16 ≤ length k.bytes) × (length k.bytes ≤ 64)
+        }
+        ensures all {
+            (k : List ℕ) → specs.Octets k → 16 ≤ length k → length k ≤ 64 → secret.now ≡ specs.whsec ++ specs.base64 k
+            → result ≡ Some (record { bytes = k })
+        }
+    {
+        if secret.len() < 10 {
+            return None;
+        }
+        if secret.len() > 94 {
+            return None;
+        }
+        let bytes = decode(&secret[6..]);
+        // What was read is the key only if writing it gives the secret again.
+        let mut again: Vec<u8> = Vec::new();
+        again.extend_from_slice(b"whsec_");
+        again.extend_from_slice(&base64(&bytes));
+        if !same(&again, secret) {
+            return None;
+        }
+        Key::from_bytes(bytes)
+    }
+
+    /// The key of these bytes, which are not the text `whsec_...`. `None` if they are fewer than 16 or more than 64.
+    #[total]
+    pub fn from_bytes(bytes: Vec<u8>) -> Option<Key>
+        ensures only { (k : Key) → result ≡ Some k → (k.bytes ≡ bytes) × (16 ≤ length bytes) × (length bytes ≤ 64) }
+        ensures all { 16 ≤ length bytes → length bytes ≤ 64 → result ≡ Some (record { bytes = bytes }) }
+    {
+        if bytes.len() < 16 || bytes.len() > 64 {
+            return None;
+        }
+        Some(Key { bytes })
+    }
+
+    /// The signature of a message, for who sends it: `v1,` and the HMAC in base64. `stamp` is the time in seconds since
+    /// 1970, in decimal. `None` if the identifier or the time is not one that `specs/Lib.antt` allows (`Id`, `Time`):
+    /// a full stop in an identifier would let somebody cut the signed text in another place, and so get a message that
+    /// nobody signed.
+    #[total]
+    pub fn sign(&self, id: &[u8], stamp: &[u8], body: &[u8]) -> Option<Vec<u8>>
+        ensures only {
+            (s : List ℕ) → result ≡ Some s
+            → (s ≡ specs.signature self.now.bytes (specs.message id.now stamp.now body.now)) × specs.Id id.now
+                × ((n : ℕ) × specs.Time stamp.now n)
+        }
+        ensures all {
+            (n : ℕ) → specs.Id id.now → specs.Time stamp.now n
+            → result ≡ Some (specs.signature self.now.bytes (specs.message id.now stamp.now body.now))
+        }
+    {
+        if !good_id(id) {
+            return None;
+        }
+        if seconds(stamp).is_none() {
+            return None;
+        }
+        Some(sign(&self.bytes, id, stamp, body))
+    }
+}
+
+/// Why a `Verifier` can't be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// There is no key, or there are more than 4.
+    Keys,
+    /// The tolerance is more than an hour.
+    Tolerance,
+}
+
+/// A message that `Verifier` has found genuine. Nothing outside this package can make one.
+#[derive(Clone, Drop)]
+pub struct Event<'a> {
+    id: Vec<u8>,
+    sent: u64,
+    body: &'a [u8],
+}
+
+impl<'a> Event<'a> {
+    /// The identifier that was signed. Keep it, to see that a message comes twice: this package does not.
+    #[total]
+    pub fn id(&self) -> &[u8]
+        ensures { result.now ≡ self.now.id }
+    {
+        &self.id
+    }
+
+    /// The time that was signed, in seconds since 1970.
+    #[total]
+    pub fn sent(&self) -> u64
+        ensures { result ≡ self.now.sent }
+    {
+        self.sent
+    }
+
+    /// The body that was signed. Take it from here and not from the request: then no body is used that was not checked.
+    #[total]
+    pub fn body(&self) -> &'a [u8]
+        ensures { result.now ≡ self.now.body.now }
+    {
+        self.body
+    }
+}
+
+/// The keys and the limits. It has no `Debug`, so that a log line can't print a key.
+#[derive(Drop)]
+pub struct Verifier {
+    keys: Vec<Key>,
+    tolerance: u64,
+    largest: usize,
+}
+
+impl Verifier {
+    /// A verifier with 1 to 4 keys. `tolerance` is how many seconds a message may be old or early, at most an hour, and
+    /// `largest` the most bytes of a body.
+    #[total]
+    pub fn new(keys: Vec<Key>, tolerance: u64, largest: usize) -> Result<Verifier, Setting>
+        ensures only {
+            (v : Verifier) → result ≡ Ok v
+            → (v.keys ≡ keys) × (v.tolerance ≡ tolerance) × (v.largest ≡ largest)
+                × (1 ≤ length keys) × (length keys ≤ 4) × (tolerance ≤ 3600)
+        }
+        ensures all {
+            1 ≤ length keys → length keys ≤ 4 → tolerance ≤ 3600
+            → result ≡ Ok (record { keys = keys; tolerance = tolerance; largest = largest })
+        }
+    {
+        if keys.is_empty() || keys.len() > 4 {
+            return Err(Setting::Keys);
+        }
+        if tolerance > 3600 {
+            return Err(Setting::Tolerance);
+        }
+        Ok(Verifier { keys, tolerance, largest })
+    }
+
+    /// Checks a message that came with the headers `webhook-id`, `webhook-timestamp` and `webhook-signature`. `body` is
+    /// the bytes as they came, and `now` the caller's clock in seconds since 1970.
+    #[total]
+    pub fn verify<'a>(&self, headers: &[(String, String)], body: &'a [u8], now: u64) -> Result<Event<'a>, Reason>
+        ensures only {
+            (e : Event) → result ≡ Ok e
+            → specs.Verified specs.webhook self.now.keys self.now.tolerance self.now.largest headers.now body.now now
+                e.id e.sent
+                × (e.body ≡ body)
+        }
+        ensures all {
+            (id : List ℕ) (sent : ℕ)
+            → specs.Verified specs.webhook self.now.keys self.now.tolerance self.now.largest headers.now body.now now id sent
+            → result ≡ Ok (record { id = id; sent = sent; body = body })
+        }
+    {
+        self.verify_named(b"webhook-id", b"webhook-timestamp", b"webhook-signature", headers, body, now)
+    }
+
+    /// The same with the headers `svix-id`, `svix-timestamp` and `svix-signature`.
+    #[total]
+    pub fn verify_svix<'a>(&self, headers: &[(String, String)], body: &'a [u8], now: u64) -> Result<Event<'a>, Reason>
+        ensures only {
+            (e : Event) → result ≡ Ok e
+            → specs.Verified specs.svix self.now.keys self.now.tolerance self.now.largest headers.now body.now now
+                e.id e.sent
+                × (e.body ≡ body)
+        }
+        ensures all {
+            (id : List ℕ) (sent : ℕ)
+            → specs.Verified specs.svix self.now.keys self.now.tolerance self.now.largest headers.now body.now now id sent
+            → result ≡ Ok (record { id = id; sent = sent; body = body })
+        }
+    {
+        self.verify_named(b"svix-id", b"svix-timestamp", b"svix-signature", headers, body, now)
+    }
+
+    #[total]
+    fn verify_named<'a>(
+        &self, id_name: &[u8], stamp_name: &[u8], list_name: &[u8],
+        headers: &[(String, String)], body: &'a [u8], now: u64,
+    ) -> Result<Event<'a>, Reason>
+        ensures only {
+            (e : Event) → result ≡ Ok e
+            → specs.Verified (id_name.now, stamp_name.now, list_name.now) self.now.keys self.now.tolerance self.now.largest
+                headers.now body.now now e.id e.sent
+                × (e.body ≡ body)
+        }
+        ensures all {
+            (id : List ℕ) (sent : ℕ)
+            → specs.Verified (id_name.now, stamp_name.now, list_name.now) self.now.keys self.now.tolerance self.now.largest
+                headers.now body.now now id sent
+            → result ≡ Ok (record { id = id; sent = sent; body = body })
+        }
+    {
+        let id = match find(headers, id_name) {
+            Found::Never => return Err(Reason::MissingHeader),
+            Found::Twice => return Err(Reason::RepeatedHeader),
+            Found::Once(value) => value,
+        };
+        let stamp = match find(headers, stamp_name) {
+            Found::Never => return Err(Reason::MissingHeader),
+            Found::Twice => return Err(Reason::RepeatedHeader),
+            Found::Once(value) => value,
+        };
+        let list = match find(headers, list_name) {
+            Found::Never => return Err(Reason::MissingHeader),
+            Found::Twice => return Err(Reason::RepeatedHeader),
+            Found::Once(value) => value,
+        };
+        let sent = match check(&self.keys, self.tolerance, self.largest, id, stamp, list, body, now) {
+            Answer::Refused(reason) => return Err(reason),
+            Answer::Accepted(sent) => sent,
+        };
+        Ok(Event { id: id.to_vec(), sent, body })
+    }
+}
+
+/// The six bits of a letter of base64. What is no letter gives 0: `from_secret` finds that out afterwards.
+#[total]
+fn six(c: u8) -> u8
+    ensures { result < 64 }
+    ensures back { (n : ℕ) → n < 64 → c ≡ specs.letter n → result ≡ n }
+{
+    if c >= 65 && c <= 90 {
+        c - 65
+    } else if c >= 97 && c <= 122 {
+        c - 71
+    } else if c >= 48 && c <= 57 {
+        c + 4
+    } else if c == 43 {
+        62
+    } else if c == 47 {
+        63
+    } else {
+        0
+    }
+}
+
+/// The bytes whose base64 this is, if it is one. Else something: nothing is said of it.
+#[total]
+fn decode(text: &[u8]) -> Vec<u8>
+    ensures { (k : List ℕ) → specs.Octets k → text.now ≡ specs.base64 k → result ≡ k }
+{
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut rest = text;
+    while rest.len() > 4 {
+        let a = six(rest[0]);
+        let b = six(rest[1]);
+        let c = six(rest[2]);
+        let d = six(rest[3]);
+        bytes.push(a * 4 + b / 16);
+        bytes.push(b % 16 * 16 + c / 4);
+        bytes.push(c % 4 * 64 + d);
+        rest = &rest[4..];
+    }
+    if rest.len() < 4 {
+        return bytes;
+    }
+    let a = six(rest[0]);
+    let b = six(rest[1]);
+    bytes.push(a * 4 + b / 16);
+    if rest[2] == 61 {
+        return bytes;
+    }
+    let c = six(rest[2]);
+    bytes.push(b % 16 * 16 + c / 4);
+    if rest[3] == 61 {
+        return bytes;
+    }
+    let d = six(rest[3]);
+    bytes.push(c % 4 * 64 + d);
+    bytes
+}

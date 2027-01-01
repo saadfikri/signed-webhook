@@ -1,0 +1,14 @@
+signed-webhook
+Copyright 2026 Saad Fikri. Under the Apache License 2.0 (LICENSE).
+
+The folders sha256/ and hmac/ are copied, with small changes that SOURCES.md of
+https://github.com/saadfikri/signed-webhook lists, from stack/crypto of Rattle, at commit
+1a4ce60ad2e0259ff7cadb00b306e56b8c7382b6 of https://github.com/rattle-foundation/rattle, under the Apache License 2.0
+(LICENSE).
+
+NOTICE-rattle-root and NOTICE-rattle are, unchanged, the files NOTICE and rattle/NOTICE of that repository at that
+commit. Much of what they name is about parts that are not copied here. This package is not affiliated with or endorsed
+by anyone that they name.
+
+The function `same` in src/lib.rt and proofs/Same.antt follow src/ct.rt and proofs/Ct.antt of stack/crypto/aead there,
+Copyright 2026 Open Rattle contributors, under the same license.
