@@ -31,7 +31,7 @@ case $1 in
       echo "turn $turn, Python"; python3 measure/speed.py compare/python
     done | tee "$out/speed.txt"
     # Time of the compare by the place of the first wrong letter. The copy has two functions made public, and no other change.
-    mkdir replay-work/timed; cp -R Rattle.json rattle.toml src specs proofs hmac sha256 measure replay-work/timed/
+    mkdir replay-work/timed; cp -R Rattle.json rattle.toml src specs proofs hmac sha256 example measure replay-work/timed/
     for f in same base64; do
       [ "$(grep -c "^fn $f(" replay-work/timed/src/lib.rt)" = 1 ]
       sed -i "s/^fn $f(/pub fn $f(/" replay-work/timed/src/lib.rt
